@@ -73,3 +73,47 @@ def test_workload_stats():
     assert by_id["night-owl"]["handled_this_run"] == 26
     assert by_id["gold-sieve"]["handled_total"] == 12
     assert by_id["verifier"]["runs"] == 2
+
+
+def test_canonical_url_strips_tracking():
+    a = agent.canonical_url("https://x.example/a/?utm_source=hn&ref=1#frag")
+    b = agent.canonical_url("https://x.example/a")
+    assert a == b
+
+
+def test_signals_amounts_flags_no_card():
+    sig = agent.enrich_signals(
+        {"title": "Free 10M tokens and $200 credits, no credit card required"})
+    assert "10M tokens" in sig["amounts"]
+    assert "no_card" in sig["flags"] and "card_required" not in sig["flags"]
+
+
+def test_clustering_merges_same_story():
+    base = {"dims": {}, "signals": agent.enrich_signals({"title": "x"})}
+    cands = [
+        {**base, "title": "Cloudflare launches free tier credits for developers",
+         "url": "https://a.example/1", "source": "Cloudflare Blog",
+         "layer": "Official", "total": 22.0},
+        {**base, "title": "Cloudflare free tier credits now available to developers",
+         "url": "https://b.example/2", "source": "AIHOT Picks",
+         "layer": "Curated", "total": 20.0},
+        {**base, "title": "Modal startup credits program opens applications",
+         "url": "https://c.example/3", "source": "Modal Blog",
+         "layer": "Official", "total": 21.0},
+    ]
+    clusters = agent.cluster_candidates(cands)
+    assert len(clusters) == 2
+    merged = [c for c in clusters if c["cluster_size"] == 2][0]
+    assert merged["corroboration"] == 1 and merged["total"] > 22.0
+
+
+def test_demo_state_is_labelled():
+    state = agent.demo_state()
+    assert state["demo"] is True
+    assert state["stats"]["sources"] == len(agent.SOURCES)
+    assert "At a glance" in state["brief"]
+
+
+def test_source_count_expanded_official_first():
+    official = [s for s in agent.SOURCES if s[1] == "Official"]
+    assert len(agent.SOURCES) >= 70 and len(official) >= 60

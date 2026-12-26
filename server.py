@@ -44,9 +44,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        if self.path.split("?")[0] in ("/", "/index.html"):
             self._send(200, (WEB / "index.html").read_bytes(),
                        "text/html; charset=utf-8")
+        elif self.path == "/api/demo":
+            import agent
+            self._send(200, agent.demo_state())
         elif self.path == "/api/state":
             body = STATE.read_bytes() if STATE.exists() else \
                 b'{"stats":{},"candidates":[],"deadlines":[],"employees":[],"history":[],"alerts":[]}'

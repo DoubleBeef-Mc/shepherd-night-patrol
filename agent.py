@@ -15,8 +15,11 @@ Usage:
   python3 agent.py run --no-issue # brief with model, but no issue
   python3 agent.py loop           # resident: one round daily at a fixed hour
   python3 agent.py serve          # night-patrol dashboard (default 8080)
+  python3 agent.py demo           # labelled demo state, no network/model/issue
 """
-import argparse, gzip, hashlib, json, os, re, sys, time
+import argparse, gzip, hashlib, json, math, os, re, sys, time
+from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
+from email.utils import parsedate_to_datetime
 import urllib.request, urllib.error
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -88,6 +91,52 @@ SOURCES = [
     ("V2EX Hot", "Community", "https://www.v2ex.com/api/topics/hot.json", "v2ex"),
     ("QbitAI", "Aggregator", "https://www.qbitai.com/feed", "feed"),
     ("TLDR AI", "Aggregator", "https://tldr.tech/api/rss/ai", "feed"),
+    ("Anthropic News", "Official", "https://www.anthropic.com/news", "page"),
+    ("Mistral News", "Official", "https://mistral.ai/news", "page"),
+    ("Cohere Blog", "Official", "https://cohere.com/blog", "page"),
+    ("Together AI Blog", "Official", "https://www.together.ai/blog", "page"),
+    ("Groq Blog", "Official", "https://groq.com/blog/", "page"),
+    ("Cerebras Blog", "Official", "https://www.cerebras.ai/blog", "page"),
+    ("Fireworks Blog", "Official", "https://fireworks.ai/blog", "page"),
+    ("Replicate Blog", "Official", "https://replicate.com/blog", "page"),
+    ("SambaNova Blog", "Official", "https://sambanova.ai/blog", "page"),
+    ("Baseten Blog", "Official", "https://www.baseten.co/blog/", "page"),
+    ("Perplexity Blog", "Official", "https://www.perplexity.ai/hub/blog", "page"),
+    ("Cursor Changelog", "Official", "https://cursor.com/changelog", "page"),
+    ("Windsurf Blog", "Official", "https://windsurf.com/blog", "page"),
+    ("Vercel Blog", "Official", "https://vercel.com/atom", "feed"),
+    ("Render Blog", "Official", "https://render.com/blog/feed.xml", "feed"),
+    ("Railway Blog", "Official", "https://blog.railway.com/rss.xml", "feed"),
+    ("Fly.io Blog", "Official", "https://fly.io/blog/feed.xml", "feed"),
+    ("Supabase Blog", "Official", "https://supabase.com/rss.xml", "feed"),
+    ("Neon Blog", "Official", "https://neon.tech/blog/rss.xml", "feed"),
+    ("Pinecone Blog", "Official", "https://www.pinecone.io/blog/rss.xml", "feed"),
+    ("Qdrant Blog", "Official", "https://qdrant.tech/blog/index.xml", "feed"),
+    ("Weaviate Blog", "Official", "https://weaviate.io/blog/rss.xml", "feed"),
+    ("LangChain Blog", "Official", "https://blog.langchain.dev/rss/", "feed"),
+    ("GitHub Blog", "Official", "https://github.blog/feed/", "feed"),
+    ("JetBrains Blog", "Official", "https://blog.jetbrains.com/feed/", "feed"),
+    ("DeepMind Blog", "Official", "https://deepmind.google/blog/rss.xml", "feed"),
+    ("Microsoft AI Blog", "Official", "https://www.microsoft.com/en-us/ai/blog/feed/", "feed"),
+    ("Apple ML Research", "Official", "https://machinelearning.apple.com/rss.xml", "feed"),
+    ("Ollama Releases", "Official", "https://github.com/ollama/ollama/releases.atom", "feed"),
+    ("vLLM Releases", "Official", "https://github.com/vllm-project/vllm/releases.atom", "feed"),
+    ("llama.cpp Releases", "Official", "https://github.com/ggml-org/llama.cpp/releases.atom", "feed"),
+    ("Transformers Releases", "Official", "https://github.com/huggingface/transformers/releases.atom", "feed"),
+    ("LangChain Releases", "Official", "https://github.com/langchain-ai/langchain/releases.atom", "feed"),
+    ("Qwen Releases", "Official", "https://github.com/QwenLM/Qwen3/releases.atom", "feed"),
+    ("DeepSeek Releases", "Official", "https://github.com/deepseek-ai/DeepSeek-V3/releases.atom", "feed"),
+    ("ModelScope", "Official", "https://modelscope.cn/home", "page"),
+    ("Qiniu AI", "Official", "https://www.qiniu.com/ai", "page"),
+    ("AMD Developer", "Official", "https://developer.amd.com/", "page"),
+    ("Daytona Blog", "Official", "https://www.daytona.io/blog", "page"),
+    ("E2B Blog", "Official", "https://e2b.dev/blog", "page"),
+    ("Moonshot AI", "Official", "https://www.moonshot.cn/", "page"),
+    ("MiniMax News", "Official", "https://www.minimax.io/news", "page"),
+    ("StepFun News", "Official", "https://www.stepfun.com/news", "page"),
+    ("SenseTime News", "Official", "https://www.sensetime.com/en/news", "page"),
+    ("Baidu AI", "Official", "https://ai.baidu.com/", "page"),
+    ("Tencent Hunyuan", "Official", "https://hunyuan.tencent.com/", "page"),
 ]
 
 # Keyword matching stays bilingual: many sources publish in Chinese.
@@ -153,17 +202,19 @@ def parse_feed(body):
         return items
     for it in root.iter():
         if it.tag.endswith("item") or it.tag.endswith("entry"):
-            title = link = summary = ""
+            title = link = summary = published = ""
             for ch in it:
                 if ch.tag.endswith("title"):
                     title = (ch.text or "").strip()
                 if ch.tag.endswith("link"):
                     link = (ch.text or ch.get("href") or "").strip()
+                if ch.tag.endswith(("published", "updated", "pubDate", "date")) and ch.text:
+                    published = ch.text.strip()
                 if ch.tag.endswith(("summary", "description", "content")) and ch.text:
                     summary = re.sub(r"\s+", " ", re.sub("<[^>]+>", " ", ch.text)).strip()
             if title:
                 full = title if not summary else f"{title} — {summary}"
-                items.append({"title": full[:220], "url": link})
+                items.append({"title": full[:220], "url": link, "published": published})
     return items[:50]
 
 
@@ -174,17 +225,35 @@ def extract(kind, body, url=""):
     if kind == "hn":
         try:
             return [{"title": h.get("title", ""), "url": h.get("url") or
-                     f"https://news.ycombinator.com/item?id={h.get('objectID')}"}
+                     f"https://news.ycombinator.com/item?id={h.get('objectID')}",
+                     "published": h.get("created_at", ""),
+                     "engagement": {"points": h.get("points") or 0,
+                                    "comments": h.get("num_comments") or 0}}
                     for h in json.loads(text).get("hits", []) if h.get("title")]
         except Exception:
             return []
     if kind == "v2ex":
         try:
-            return [{"title": t.get("title", ""), "url": t.get("url", "")}
+            return [{"title": t.get("title", ""), "url": t.get("url", ""),
+                     "published": t.get("created", ""),
+                     "engagement": {"replies": t.get("replies") or 0}}
                     for t in json.loads(text) if t.get("title")]
         except Exception:
             return []
-    # page sentinel: pull the title plus keyword snippets; copy changes dedupe by fingerprint
+    # page sentinel: keyword-bearing anchors first (real headlines + links),
+    # then fall back to keyword snippets from the page copy.
+    anchors, seen_a = [], set()
+    for href, inner in re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', text, re.S | re.I):
+        label = re.sub(r"\s+", " ", re.sub("<[^>]+>", " ", inner)).strip()
+        if not (8 <= len(label) <= 180) or label.lower() in seen_a:
+            continue
+        if any(k.lower() in label.lower() for k in KEYWORDS):
+            seen_a.add(label.lower())
+            anchors.append({"title": label[:220], "url": urljoin(url, href)})
+        if len(anchors) >= 20:
+            break
+    if anchors:
+        return anchors
     clean = re.sub(r"\s+", " ", re.sub(r"<script.*?</script>|<style.*?</style>|<[^>]+>",
                                        " ", text, flags=re.S))
     title_m = re.search(r"<title[^>]*>(.*?)</title>", text, re.S | re.I)
@@ -203,7 +272,7 @@ def extract(kind, body, url=""):
 
 
 def fingerprint(item):
-    key = (item.get("url") or "") + "|" + re.sub(r"\W+", "", item["title"].lower())[:80]
+    key = canonical_url(item.get("url") or "") + "|" + re.sub(r"\W+", "", item["title"].lower())[:80]
     return hashlib.sha1(key.encode()).hexdigest()[:16]
 
 
@@ -220,6 +289,149 @@ def save_seen(seen):
     DATA.mkdir(exist_ok=True)
     SEEN_FILE.write_text(json.dumps(sorted(seen), ensure_ascii=False), encoding="utf-8")
 
+
+
+TRACKING_PARAMS = {"utm_source", "utm_medium", "utm_campaign", "utm_term",
+                   "utm_content", "ref", "source", "fbclid", "gclid"}
+
+def canonical_url(url):
+    """Strip tracking params / fragments so the same story dedupes across shares."""
+    try:
+        u = urlparse(url or "")
+        q = urlencode([(k, v) for k, v in parse_qsl(u.query)
+                       if k.lower() not in TRACKING_PARAMS])
+        return urlunparse((u.scheme.lower(), u.netloc.lower(),
+                           u.path.rstrip("/") or "/", "", q, ""))
+    except Exception:
+        return url or ""
+
+def parse_when(value):
+    """Best-effort published-time parsing (ISO, RFC822, epoch)."""
+    if not value:
+        return None
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, timezone.utc)
+    text = str(value).strip()
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except Exception:
+        pass
+    try:
+        return parsedate_to_datetime(text)
+    except Exception:
+        return None
+
+AMOUNT_RE = re.compile(r"(\$\s?\d[\d,]*(?:\.\d+)?(?:\s?[KMB])?|\d[\d,.]*\s?(?:[KMB]|万|亿)?\s*(?:tokens?|credits?|美元|元|points?|积分|页|pages?|次调用|calls?))", re.I)
+FLAG_PATTERNS = {
+    "no_card": ["免绑卡", "no credit card", "no card required"],
+    "card_required": ["绑卡", "credit card required", "payment method required"],
+    "real_name": ["实名", "real-name", "identity verification"],
+    "new_user_only": ["新人", "new user", "new customer", "first-time"],
+    "region_limited": ["地区", "region", "country", "仅限中国", "us only", "supported countries"],
+    "deadline_mentioned": ["截止", "deadline", "expires", "limited time", "限时"],
+    "invite_only": ["邀请码", "invite code", "waitlist", "邀请制"],
+    "auto_renew": ["自动续费", "auto-renew", "auto renew"],
+}
+
+def enrich_signals(item):
+    """Real, checkable signals extracted from the lead itself: amounts,
+    threshold flags, engagement and recency. No invented numbers."""
+    t = item["title"].lower()
+    amounts = []
+    for m in AMOUNT_RE.findall(item["title"]):
+        m = re.sub(r"\s+", " ", m).strip()
+        if m not in amounts:
+            amounts.append(m)
+    flags = [name for name, words in FLAG_PATTERNS.items()
+             if any(w in t for w in words)]
+    if "no_card" in flags and "card_required" in flags:
+        flags.remove("card_required")  # "no credit card" is not a card requirement
+    eng = item.get("engagement") or {}
+    engagement_total = sum(v for v in eng.values() if isinstance(v, (int, float)))
+    when = parse_when(item.get("published"))
+    age_hours = None
+    if when:
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        age_hours = max(0, round((datetime.now(timezone.utc) - when).total_seconds() / 3600, 1))
+    return {"amounts": amounts[:4], "flags": flags, "engagement": eng,
+            "engagement_total": engagement_total, "age_hours": age_hours}
+
+STOPWORDS = {"the", "a", "an", "and", "or", "for", "to", "of", "in", "on",
+             "with", "free", "ai", "new", "launch", "launches", "introducing",
+             "announcing", "now", "available", "get", "your", "you", "is"}
+VENDOR_ALIASES = {
+    "openai": ["openai", "chatgpt"], "anthropic": ["anthropic", "claude"],
+    "google": ["google", "gemini", "deepmind"], "deepseek": ["deepseek"],
+    "qwen": ["qwen", "通义", "百炼"], "kimi": ["kimi", "moonshot", "月之暗面"],
+    "glm": ["glm", "智谱", "zhipu"], "minimax": ["minimax"],
+    "cloudflare": ["cloudflare"], "modal": ["modal"], "railway": ["railway"],
+    "render": ["render"], "replit": ["replit"], "cursor": ["cursor"],
+    "huggingface": ["hugging face", "huggingface"], "nvidia": ["nvidia"],
+    "aws": ["aws", "amazon web services"], "azure": ["azure", "microsoft"],
+    "tencent": ["腾讯", "tencent", "tokenhub"], "alibaba": ["阿里", "alibaba", "aliyun"],
+    "volcengine": ["火山", "volcengine", "豆包"], "qiniu": ["七牛", "qiniu"],
+    "siliconflow": ["硅基流动", "siliconflow"], "fly": ["fly.io", "flyio"],
+    "supabase": ["supabase"], "vercel": ["vercel"], "groq": ["groq"],
+    "mistral": ["mistral"], "cohere": ["cohere"], "xai": ["xai", "grok"],
+}
+
+def title_tokens(title):
+    words = re.findall(r"[a-z0-9][a-z0-9.+-]{1,}|[\u4e00-\u9fff]{2,}", title.lower())
+    return {w for w in words if w not in STOPWORDS}
+
+def vendor_of(title):
+    t = title.lower()
+    for vendor, aliases in VENDOR_ALIASES.items():
+        if any(a in t for a in aliases):
+            return vendor
+    return ""
+
+def cluster_candidates(candidates):
+    """Merge the same story reported by several sources into one cluster.
+    Corroboration from independent sources is itself a real signal."""
+    clusters = []
+    for cand in sorted(candidates, key=lambda c: -c["total"]):
+        tokens = title_tokens(cand["title"])
+        vendor = vendor_of(cand["title"])
+        placed = None
+        for cl in clusters:
+            union = tokens | cl["_tokens"]
+            jaccard = len(tokens & cl["_tokens"]) / len(union) if union else 0
+            same_amount = bool(set(cand["signals"]["amounts"]) &
+                               set(cl["signals"]["amounts"]))
+            if jaccard >= 0.42 or (vendor and vendor == cl["_vendor"] and
+                                   (jaccard >= 0.22 or same_amount)):
+                placed = cl
+                break
+        if placed is None:
+            cl = dict(cand)
+            cl["_tokens"], cl["_vendor"] = tokens, vendor
+            cl["cluster_size"] = 1
+            cl["cluster_sources"] = [cand["source"]]
+            cl["cluster_urls"] = [cand["url"]] if cand.get("url") else []
+            cl["corroboration"] = 0
+            clusters.append(cl)
+        else:
+            placed["cluster_size"] += 1
+            if cand["source"] not in placed["cluster_sources"]:
+                placed["cluster_sources"].append(cand["source"])
+            if cand.get("url") and cand["url"] not in placed["cluster_urls"]:
+                placed["cluster_urls"].append(cand["url"])
+            placed["_tokens"] |= tokens
+            # strongest engagement wins; flags union
+            if cand["signals"]["engagement_total"] > placed["signals"]["engagement_total"]:
+                placed["signals"]["engagement"] = cand["signals"]["engagement"]
+                placed["signals"]["engagement_total"] = cand["signals"]["engagement_total"]
+            for f in cand["signals"]["flags"]:
+                if f not in placed["signals"]["flags"]:
+                    placed["signals"]["flags"].append(f)
+    for cl in clusters:
+        independent = len(cl["cluster_sources"])
+        cl["corroboration"] = independent - 1
+        cl["total"] = round(min(30, cl["total"] + min(2.0, 0.7 * cl["corroboration"])), 1)
+        cl.pop("_tokens", None); cl.pop("_vendor", None)
+    return sorted(clusters, key=lambda c: -c["total"])
 
 # ---------------- Gold Sieve: six-dimension scoring ----------------
 def score(item, layer):
@@ -246,7 +458,30 @@ def score(item, layer):
     total = round(sum(dims.values()), 1)
     if not strong:
         total = min(total, 19)  # no strong signal (weak words only): capped, never verified
-    return {"dims": dims, "total": total, "strong": strong, "hits": hits}
+    signals = enrich_signals(item)
+    # Real-signal adjustments, bounded so they never manufacture a find alone:
+    if signals["amounts"]:
+        total += 0.5
+    if signals["engagement_total"]:
+        total += min(1.5, math.log10(signals["engagement_total"] + 1) * 0.6)
+    if signals["age_hours"] is not None:
+        total += 0.8 if signals["age_hours"] <= 24 else 0.4 if signals["age_hours"] <= 72 else -1.5 if signals["age_hours"] > 24 * 14 else -0.5 if signals["age_hours"] > 24 * 7 else 0
+    if "no_card" in signals["flags"]:
+        total += 0.5
+    if "card_required" in signals["flags"] or "auto_renew" in signals["flags"]:
+        total -= 0.5
+    total = round(max(0, min(30, total)), 1)
+    # Navigation / evergreen marketing copy is not a find, however official.
+    generic = any(w in t for w in ["latest news", "入门教程", "解决方案免费试用",
+                                   "blog the latest", "what's new in", "year in "])
+    if generic and not signals["amounts"]:
+        total = min(total, 19)
+    if len(item["title"]) < 25 and not signals["amounts"]:
+        total = min(total, 19)  # bare nav label like "Startup Credits"
+    if not strong:
+        total = min(total, 19)
+    return {"dims": dims, "total": total, "strong": strong, "hits": hits,
+            "signals": signals}
 
 
 def patrol(seen):
@@ -271,7 +506,7 @@ def patrol(seen):
             candidates.append({**item, "source": name, "layer": layer,
                                "fp": fp, **s})
     candidates.sort(key=lambda c: -c["total"])
-    return candidates, health
+    return cluster_candidates(candidates), health
 
 
 # ---------------- Verifier + Morning Brief: model check and brief ----------------
@@ -299,7 +534,12 @@ def verify_and_brief(candidates):
     top = [c for c in candidates if c["total"] >= 20][:12]
     if not top:
         return None, top
-    lines = [f"- [{c['total']} pts][{c['layer']} · {c['source']}] {c['title']} {c['url']}"
+    lines = [f"- [{c['total']} pts][{c['layer']} · {c['source']}] {c['title']} {c['url']} "
+             f"| cluster: {c.get('cluster_size', 1)} report(s) from {', '.join(c.get('cluster_sources', [c['source']]))} "
+             f"| amounts: {', '.join(c['signals']['amounts']) or 'none stated'} "
+             f"| flags: {', '.join(c['signals']['flags']) or 'none'} "
+             f"| engagement: {c['signals']['engagement_total']} "
+             f"| age_hours: {c['signals']['age_hours']}"
              for c in top]
     text = llm([{"role": "system", "content": VERIFY_PROMPT},
                 {"role": "user", "content": "Today's candidates:\n" + "\n".join(lines)}])
@@ -377,39 +617,86 @@ def deadlines():
     return sorted(out, key=lambda x: x["days_left"])
 
 
+def _signal_chips(c):
+    sig = c.get("signals", {})
+    chips = []
+    if sig.get("amounts"):
+        chips.append("amount: " + ", ".join(sig["amounts"]))
+    chips += [f.replace("_", " ") for f in sig.get("flags", [])]
+    if sig.get("engagement_total"):
+        chips.append(f"engagement {sig['engagement_total']}")
+    if sig.get("age_hours") is not None:
+        chips.append(f"{sig['age_hours']}h old")
+    if c.get("cluster_size", 1) > 1:
+        chips.append(f"{c['cluster_size']} reports / {len(c.get('cluster_sources', []))} sources")
+    return " · ".join(chips) or "no extracted signals"
+
+
 def build_brief(candidates, health, verified_text, top):
     date = now_cst().strftime("%Y-%m-%d")
     ok_n = sum(1 for h in health if h["ok"])
     dl = deadlines()
     soon = [d for d in dl if 0 <= d["days_left"] <= 7]
+    raw = sum(c.get("cluster_size", 1) for c in candidates)
+    layers = {}
+    for h in health:
+        layers[h.get("layer","?")] = layers.get(h.get("layer","?"), 0) + (1 if h["ok"] else 0)
+    layer_line = " · ".join(f"{k} {v}" for k, v in sorted(layers.items()))
     parts = [f"# Shepherd Night Patrol Brief {date}",
-             f"Patrolled {len(health)} sources ({ok_n} up), {len(candidates)} new candidates, "
+             f"Patrolled {len(health)} sources ({ok_n} up: {layer_line}), "
+             f"{raw} new reports clustered into {len(candidates)} stories, "
              f"{len(top)} scored 20+. Night Owl patrols · Gold Sieve pre-screens · "
              f"Verifier checks · Morning Brief compiles.",
-             "", "## New finds"]
+             "", "## At a glance"]
+    if top:
+        parts += ["| Score | Find | Evidence | Signals |",
+                  "|---:|---|---|---|"]
+        for c in top[:8]:
+            title = c["title"][:80].replace("|", "/")
+            parts.append(f"| {c['total']} | [{title}]({c['url']}) | "
+                         f"{c['layer']} · {', '.join(c.get('cluster_sources', [c['source']]))} | "
+                         f"{_signal_chips(c)} |")
+    else:
+        parts.append("No story scored 20+ today. The patrol still ran; "
+                     "silence here means nothing cleared the bar, not that nobody looked.")
+    parts += ["", "## New finds (verified)"]
     if verified_text:
         parts.append(verified_text)
     elif top:
-        parts += [f"- [{c['total']} pts][{c['layer']} · {c['source']}] "
-                  f"{c['title'][:110]} {c['url']}" for c in top]
+        for c in top:
+            dims = " / ".join(f"{k} {v}" for k, v in c["dims"].items())
+            parts += [f"### [{c['total']} pts] {c['title'][:120]}",
+                      f"- Source: {c['layer']} · {', '.join(c.get('cluster_sources', [c['source']]))} — {c['url']}",
+                      f"- Signals: {_signal_chips(c)}",
+                      f"- Score breakdown: {dims}",
+                      "- Status: pre-screened only; check the official page before claiming."]
     else:
         parts.append("Nothing new scored 20+ today. No filler.")
     mid = [c for c in candidates if 14 <= c["total"] < 20][:10]
     if mid:
         parts += ["", "## 14-19 pts (titles only)"] + \
-                 [f"- [{c['total']} pts] {c['title'][:90]} {c['url']}" for c in mid]
+                 [f"- [{c['total']} pts] {c['title'][:90]} {c['url']} ({_signal_chips(c)})"
+                  for c in mid]
     alerts = deadline_alerts(dl)
-    urgent = [a for a in alerts if a["level"] in ("overdue","urgent")]
+    urgent = [a for a in alerts if a["level"] in ("overdue", "urgent")]
     if urgent:
-        parts += ["", "## Deadline alerts"] + [f"- [{a['level'].upper()}] {a['message']} {a['url']}" for a in urgent]
+        parts += ["", "## Deadline alerts"] + \
+                 [f"- [{a['level'].upper()}] {a['message']} {a['url']}" for a in urgent]
     parts += ["", "## Expiring soon (within 7 days)"]
     parts += [f"- {d['title']}: {d['deadline']}, {d['days_left']} days left {d['url']}"
               for d in soon] or ["- None"]
     bad = [h for h in health if not h["ok"]]
+    parts += ["", "## Source health",
+              f"{ok_n}/{len(health)} sources up ({layer_line})."]
     if bad:
-        parts += ["", "## Source health",
-                  "Down: " + ", ".join(f"{h['source']} ({h['status']})" for h in bad)]
-    parts += ["", "---",
+        parts.append("Down: " + ", ".join(f"{h['source']} ({h['status']})" for h in bad))
+    parts += ["", "## How to read this brief",
+              "Scores are six-dimension pre-screening (value / timeliness / threshold / "
+              "credibility / risk / novelty), adjusted only by checkable signals: stated "
+              "amounts, threshold flags, engagement and recency. The same story from "
+              "several sources is clustered once; corroboration adds at most 2 points. "
+              "Community leads are discovery only — conclusions need the official page.",
+              "", "---",
               "Shepherd on a Sprite, guarding free AI resources while you sleep. "
               "The owner makes the final call; the agent only collects and organizes, never auto-publishes."]
     return "\n".join(parts)
@@ -450,6 +737,9 @@ def run_once(dry_run=False, no_issue=False):
         "stats": {"sources": len(health),
                   "sources_ok": sum(1 for h in health if h["ok"]),
                   "candidates": len(candidates), "top": len(top),
+                  "raw_reports": sum(c.get("cluster_size", 1) for c in candidates),
+                  "clusters": len(candidates),
+                  "corroborated": sum(1 for c in candidates if c.get("cluster_size", 1) > 1),
                   "expiring_soon": sum(1 for d in deadlines()
                                        if 0 <= d["days_left"] <= 7)},
         "candidates": candidates[:30],
@@ -483,6 +773,60 @@ def run_once(dry_run=False, no_issue=False):
     return state
 
 
+
+def demo_state():
+    """Deterministic, clearly-labelled demo data for screenshots/video.
+    No network, no model, no issue — it never masquerades as a real patrol."""
+    samples = [
+        ("Example Cloud gives new users $200 credits, no credit card required",
+         "Official", "Example Cloud Blog", 24.5),
+        ("Example Models launches free tier with 10M tokens for developers",
+         "Official", "Example Models News", 23.0),
+        ("Community thread: student discount for Example IDE, deadline soon",
+         "Community", "HN free AI", 17.5),
+    ]
+    candidates = []
+    for title, layer, source, total in samples:
+        item = {"title": title, "url": "https://example.com/",
+                "engagement": {"points": 128, "comments": 34}}
+        sc = score(item, layer) or {"dims": {}, "signals": enrich_signals(item)}
+        candidates.append({**item, "source": source, "layer": layer,
+                           "total": total, "dims": sc["dims"],
+                           "signals": sc["signals"], "cluster_size": 3,
+                           "cluster_sources": [source, "AIHOT Picks", "HN free AI"],
+                           "cluster_urls": ["https://example.com/"],
+                           "corroboration": 2})
+    health = [{"source": n, "layer": l, "ok": True, "status": 200, "ms": 180}
+              for n, l, _, _ in SOURCES]
+    top = [c for c in candidates if c["total"] >= 20]
+    brief = build_brief(candidates, health, None, top)
+    return {"demo": True, "updated_at": now_cst().isoformat(timespec="seconds"),
+            "employees": workload_stats(candidates, health, top, []),
+            "stats": {"sources": len(health), "sources_ok": len(health),
+                      "candidates": len(candidates), "top": len(top),
+                      "raw_reports": 9, "clusters": len(candidates),
+                      "corroborated": len(candidates),
+                      "expiring_soon": sum(1 for d in deadlines()
+                                           if 0 <= d["days_left"] <= 7)},
+            "candidates": candidates, "health": health,
+            "deadlines": deadlines(), "alerts": deadline_alerts(),
+            "source_health": source_health_summary(health, []),
+            "history": [{"date": f"2026-12-{d}", "candidates": n, "top": t}
+                        for d, n, t in [(21, 12, 2), (22, 18, 3), (23, 9, 1),
+                                        (24, 22, 4), (25, 15, 2), (26, 27, 5)]],
+            "brief": brief, "issue_url": None, "duration_s": 0}
+
+
+def run_demo():
+    DATA.mkdir(exist_ok=True)
+    state = demo_state()
+    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1),
+                          encoding="utf-8")
+    print(state["brief"])
+    print("\nDEMO state written (labelled demo, no network/model/issue).")
+    return state
+
+
 def loop():
     log("loop_start", run_hour_cst=RUN_HOUR_CST)
     last_run_date = None
@@ -504,11 +848,14 @@ def main():
     r.add_argument("--dry-run", action="store_true", help="no model call, no issue")
     r.add_argument("--no-issue", action="store_true", help="brief only, no issue")
     sub.add_parser("loop")
+    sub.add_parser("demo", help="write labelled demo state for screenshots/video")
     s = sub.add_parser("serve")
     s.add_argument("--port", type=int, default=8080)
     args = ap.parse_args()
     if args.cmd == "run":
         run_once(dry_run=args.dry_run, no_issue=args.no_issue)
+    elif args.cmd == "demo":
+        run_demo()
     elif args.cmd == "loop":
         loop()
     elif args.cmd == "serve":

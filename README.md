@@ -14,7 +14,7 @@ never auto-publishes.
 
 | Crew | Role | What they do |
 |---|---|---|
-| Night Owl | Patrol | Patrols 26 sources in parallel (official announcement layer first + curated picks for blind spots + community leads), fingerprint dedupe, only reports what's new |
+| Night Owl | Patrol | Patrols 72 sources in parallel (official announcement layer first + curated picks for blind spots + community leads), fingerprint dedupe, only reports what's new |
 | Gold Sieve | Pre-screen | Keyword filter + six-dimension scoring (value / timeliness / threshold / credibility / risk / novelty, 0–5 each); only 20+ points go downstream; no strong signal caps at 19; red-line words are dropped outright |
 | Verifier | Verify | Calls the model to check quota / thresholds / card requirements / deadlines lead by lead, pitfalls up front; when unsure it writes "needs official verification" instead of inventing numbers |
 | Morning Brief | Brief | Clusters into new finds / 14–19 pt titles / expiring-soon countdown / source health and opens a GitHub issue; when there's nothing new it says so — no filler |
@@ -37,6 +37,28 @@ The dashboard is a dark neon cyan-and-gold dispatch board: patrol-map dots
 (gold = new finds, red = expiring soon, cyan = verified sources), big
 battle-report numbers, crew dispatch, deadline countdown.
 
+## Intelligence pipeline
+
+- **72 sources, official-first** — 67 official vendor layers (model labs,
+  inference clouds, dev platforms, databases, GitHub release feeds for
+  Ollama / vLLM / llama.cpp / Transformers / Qwen / DeepSeek, plus Chinese
+  vendor pages), AIHOT curated picks for blind spots, HN/V2EX community
+  leads and two aggregators. Page sources extract keyword-bearing headline
+  anchors with real links, not just page titles.
+- **Clustering & dedupe** — tracking parameters are stripped, fingerprints
+  dedupe exact repeats, then title-token Jaccard + vendor/amount matching
+  merges the same story from several sources into one cluster.
+  Corroboration by independent sources adds at most 2 points.
+- **Real signals only** — stated amounts ($200, 10M tokens, 2000 pages),
+  threshold flags (no card / card required / real-name / new-user / region /
+  deadline / invite / auto-renew), HN points+comments, V2EX replies and
+  publish-time recency adjust the six-dimension score within strict bounds.
+  Navigation copy and stale posts are capped below the verification bar.
+- **Brief quality** — an At-a-glance evidence table, per-find signal chips
+  and score breakdown, structured Verifier output (quota / thresholds /
+  deadline / pitfalls / confidence / next official page), and a
+  how-to-read methodology note. Nothing new still means no filler.
+
 ## Dashboard extras
 
 - **Deadline sentinel alerts** — tiered overdue / urgent (≤3 days) /
@@ -46,6 +68,11 @@ battle-report numbers, crew dispatch, deadline countdown.
   the dashboard charts candidates per run.
 - **Crew workload** — runs and items handled per crew member, this run
   and cumulative.
+- **Search & filter** — finds are searchable by text, layer and score;
+  each card shows signal chips, cluster evidence and six-dimension bars.
+- **Demo mode** — `python3 agent.py demo` or `/?demo=1` loads clearly
+  labelled sample state for screenshots/video, with no network, model
+  call or issue. It never masquerades as a real patrol.
 - **Run patrol now** — manual trigger button (`POST /api/patrol`).
   Concurrent runs are rejected, a 300s cooldown prevents spam, manual
   runs never open an issue, and `PATROL_TOKEN` can gate the endpoint.
@@ -126,9 +153,11 @@ the agent only counts down.
 
 ## Verification log (2026-12-26)
 
-- Unit tests 8/8 pass.
+- Unit tests 16/16 pass (scoring, signals, clustering, demo labelling, source coverage).
 - First live round inside the Sprite: patrol finished, brief issue opened
   (https://github.com/DoubleBeef-Mc/cyber-shepherd/issues/1), resident loop
   and dashboard up.
 - Model liveness and connector `connected` status confirmed from the owner's
   terminal inside the Sprite.
+- Expanded dry-run (2026-12-26): 72 sources, 70 up (xAI pair 403),
+  111 reports clustered into 107 stories, 6 scored 20+.

@@ -68,6 +68,32 @@ h1 .en{color:var(--cyan);font-size:15px;letter-spacing:3px;display:block}
 .cand .src{color:var(--muted);font-size:12px}
 footer{color:var(--muted);font-size:13px;margin-top:16px;display:flex;gap:18px;flex-wrap:wrap}
 footer a{color:var(--cyan)}
+.stars{position:fixed;inset:0;pointer-events:none;opacity:.7;
+ background-image:radial-gradient(1px 1px at 12% 22%,#fff 50%,transparent 51%),
+ radial-gradient(1.5px 1.5px at 68% 12%,#cfefff 50%,transparent 51%),
+ radial-gradient(1px 1px at 84% 38%,#fff 50%,transparent 51%),
+ radial-gradient(1px 1px at 34% 8%,#ffe9a8 50%,transparent 51%),
+ radial-gradient(1.5px 1.5px at 52% 30%,#fff 50%,transparent 51%),
+ radial-gradient(1px 1px at 92% 66%,#cfefff 50%,transparent 51%),
+ radial-gradient(1px 1px at 6% 58%,#fff 50%,transparent 51%)}
+.demo-banner{display:none;border:1px solid var(--gold);color:#fde68a;border-radius:10px;
+ padding:9px 14px;margin-bottom:14px;background:rgba(245,196,81,.08);font-size:14px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.toolbar input,.toolbar select{background:#0a1730;color:var(--text);border:1px solid var(--line);
+ border-radius:999px;padding:8px 14px;min-height:40px;font-size:14px}
+.toolbar input{flex:1;min-width:160px}
+.chip{display:inline-block;border:1px solid var(--cyan-dim);color:var(--cyan);
+ border-radius:999px;padding:1px 8px;font-size:11px;margin:3px 4px 0 0}
+.chip.gold{border-color:var(--gold);color:var(--gold)}
+.dims{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 12px;margin-top:6px}
+.dim{font-size:11px;color:var(--muted)}
+.dim .bar{margin-top:2px}
+.route{position:absolute;inset:0;width:100%;height:100%}
+.route path{fill:none;stroke:rgba(34,211,238,.35);stroke-width:1.5;stroke-dasharray:5 6;
+ animation:dash 3s linear infinite}
+@keyframes dash{to{stroke-dashoffset:-22}}
+@media(prefers-reduced-motion:reduce){.route path,.dot.red{animation:none}}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 button{background:linear-gradient(90deg,var(--cyan-dim),#164e63);color:#fff;border:1px solid var(--cyan);
   border-radius:999px;padding:9px 18px;font-size:15px;cursor:pointer;min-height:44px}
 button:disabled{opacity:.5;cursor:wait}
@@ -85,6 +111,7 @@ button:disabled{opacity:.5;cursor:wait}
 </style>
 </head>
 <body>
+<div class="stars" aria-hidden="true"></div>
 <header>
   <div class="logo">🐑</div>
   <h1>Shepherd Night Patrol<span class="en">ON A FLY SPRITE</span></h1>
@@ -92,15 +119,29 @@ button:disabled{opacity:.5;cursor:wait}
   <button id="run-btn" type="button">Run patrol now</button>
 </header>
 
+<div class="demo-banner" id="demo-banner">Demo data — labelled sample state for screenshots and video. Run a real patrol for live results.</div>
 <div class="grid">
   <section class="panel">
     <h2>Patrol Map</h2>
     <div class="map" id="map">
+      <svg class="route" viewBox="0 0 600 340" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M40,260 C160,180 240,240 330,150 S520,90 570,60"/></svg>
       <div class="moon"></div><div class="hill"></div>
       <div class="shepherd">🧙</div>
       <div class="legend">Gold: new finds · Red: expiring soon · Cyan: verified sources</div>
     </div>
     <h2 style="margin-top:16px">Today's New Finds</h2>
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="Search finds, sources, signals…" aria-label="Search finds">
+      <select id="layer" aria-label="Filter by layer">
+        <option value="">All layers</option><option>Official</option>
+        <option>Curated</option><option>Aggregator</option><option>Community</option>
+      </select>
+      <select id="minscore" aria-label="Minimum score">
+        <option value="14">14+ pts</option><option value="20">20+ pts</option>
+        <option value="0">All scores</option>
+      </select>
+    </div>
     <div id="cands">Patrolling…</div>
   </section>
 
@@ -141,8 +182,12 @@ button:disabled{opacity:.5;cursor:wait}
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let STATE=null;
+const DEMO=new URLSearchParams(location.search).has("demo");
 async function load(){
-  const s=await (await fetch("/api/state")).json();
+  const s=await (await fetch(DEMO?"/api/demo":"/api/state")).json();
+  STATE=s;
+  $("demo-banner").style.display=(DEMO||s.demo)?"block":"none";
   const st=s.stats||{};
   $("n-top").textContent=st.top??"–";
   $("n-exp").textContent=st.expiring_soon??"–";
@@ -169,12 +214,7 @@ async function load(){
     <span class="days ${d.days_left<=3?"urgent":""}">${d.days_left<0?"expired":d.days_left+" days left"}</span></div>
     <div class="bar"><i style="width:${Math.max(4,Math.min(100,100-d.days_left*7))}%"></i></div></div>`
   ).join("")||"None";
-  const top=(s.candidates||[]).filter(c=>c.total>=14).slice(0,10);
-  $("cands").innerHTML=top.length?top.map(c=>`
-    <div class="cand"><span class="score">${c.total} pts</span>
-    <a href="${esc(c.url)}" target="_blank">${esc(c.title.slice(0,110))}</a>
-    <div class="src">${esc(c.layer)} · ${esc(c.source)}</div></div>`).join("")
-    :"Nothing new scored 14+ today. No filler.";
+  renderCands();
   $("alerts").innerHTML=(s.alerts||[]).length?(s.alerts||[]).map(a=>
     `<div class="alert ${esc(a.level)}"><b>${esc(a.level.toUpperCase())}</b> · ${esc(a.message)}</div>`).join("")
     :'<div class="muted">No deadline alerts.</div>';
@@ -203,7 +243,35 @@ $("run-btn").addEventListener("click",async()=>{
   }catch(e){b.textContent="Trigger failed"}
   setTimeout(()=>{b.disabled=false;b.textContent="Run patrol now"},4000);
 });
-load();setInterval(load,60000);
+function chips(c){
+  const sig=c.signals||{};let out=[];
+  (sig.amounts||[]).forEach(a=>out.push(`<span class="chip gold">${esc(a)}</span>`));
+  (sig.flags||[]).forEach(f=>out.push(`<span class="chip">${esc(f.replaceAll("_"," "))}</span>`));
+  if(sig.engagement_total)out.push(`<span class="chip">engagement ${sig.engagement_total}</span>`);
+  if(sig.age_hours!=null)out.push(`<span class="chip">${sig.age_hours}h old</span>`);
+  if((c.cluster_size||1)>1)out.push(`<span class="chip gold">${c.cluster_size} reports · ${(c.cluster_sources||[]).length} sources</span>`);
+  return out.join("");
+}
+function dims(c){
+  if(!c.dims)return "";
+  return `<div class="dims">${Object.entries(c.dims).map(([k,v])=>
+    `<div class="dim">${esc(k)} ${v}<div class="bar"><i style="width:${Math.min(100,v*20)}%"></i></div></div>`).join("")}</div>`;
+}
+function renderCands(){
+  const s=STATE||{};const q=($("q").value||"").toLowerCase();
+  const layer=$("layer").value,min=+$("minscore").value;
+  const top=(s.candidates||[]).filter(c=>c.total>=min)
+    .filter(c=>!layer||c.layer===layer)
+    .filter(c=>!q||JSON.stringify(c).toLowerCase().includes(q)).slice(0,12);
+  $("cands").innerHTML=top.length?top.map(c=>`
+    <div class="cand"><span class="score">${c.total} pts</span>
+    <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title.slice(0,140))}</a>
+    <div class="src">${esc(c.layer)} · ${esc((c.cluster_sources||[c.source]).join(", "))}</div>
+    <div>${chips(c)}</div>${dims(c)}</div>`).join("")
+    :"No finds match. Try a lower score or clear the search.";
+}
+["q","layer","minscore"].forEach(id=>$(id).addEventListener("input",renderCands));
+load();if(!DEMO)setInterval(load,60000);
 </script>
 </body>
 </html>
