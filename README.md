@@ -37,6 +37,19 @@ The dashboard is a dark neon cyan-and-gold dispatch board: patrol-map dots
 (gold = new finds, red = expiring soon, cyan = verified sources), big
 battle-report numbers, crew dispatch, deadline countdown.
 
+## Dashboard extras
+
+- **Deadline sentinel alerts** — tiered overdue / urgent (≤3 days) /
+  warning (≤7 days), shown on the dashboard and in the brief.
+- **Source health panel** — per-source up/down, latency, per-layer uptime.
+- **History trend** — every patrol appends to `data/history.jsonl`;
+  the dashboard charts candidates per run.
+- **Crew workload** — runs and items handled per crew member, this run
+  and cumulative.
+- **Run patrol now** — manual trigger button (`POST /api/patrol`).
+  Concurrent runs are rejected, a 300s cooldown prevents spam, manual
+  runs never open an issue, and `PATROL_TOKEN` can gate the endpoint.
+
 ## Files
 
 ```

@@ -68,6 +68,20 @@ h1 .en{color:var(--cyan);font-size:15px;letter-spacing:3px;display:block}
 .cand .src{color:var(--muted);font-size:12px}
 footer{color:var(--muted);font-size:13px;margin-top:16px;display:flex;gap:18px;flex-wrap:wrap}
 footer a{color:var(--cyan)}
+button{background:linear-gradient(90deg,var(--cyan-dim),#164e63);color:#fff;border:1px solid var(--cyan);
+  border-radius:999px;padding:9px 18px;font-size:15px;cursor:pointer;min-height:44px}
+button:disabled{opacity:.5;cursor:wait}
+.alert{padding:9px 12px;border-radius:10px;margin-bottom:8px;font-size:14px;border:1px solid var(--line)}
+.alert.urgent,.alert.overdue{border-color:var(--red);color:#fecaca;background:rgba(248,113,113,.08)}
+.alert.warning{border-color:var(--gold);color:#fde68a;background:rgba(245,196,81,.07)}
+.health-row,.work-row{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:14px}
+.health-row:last-child,.work-row:last-child{border-bottom:0}
+.ok{color:var(--cyan)} .down{color:var(--red)} .muted{color:var(--muted)}
+.trend{display:flex;align-items:flex-end;gap:6px;height:110px;padding-top:10px}
+.trend .col{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0}
+.trend .bar2{width:100%;max-width:34px;background:linear-gradient(180deg,var(--gold),var(--cyan-dim));border-radius:4px 4px 0 0;min-height:3px}
+.trend small{color:var(--muted);font-size:10px;writing-mode:vertical-rl}
+.wide{grid-column:1/-1}
 </style>
 </head>
 <body>
@@ -75,6 +89,7 @@ footer a{color:var(--cyan)}
   <div class="logo">🐑</div>
   <h1>Shepherd Night Patrol<span class="en">ON A FLY SPRITE</span></h1>
   <div class="status" id="status">On patrol</div>
+  <button id="run-btn" type="button">Run patrol now</button>
 </header>
 
 <div class="grid">
@@ -100,10 +115,21 @@ footer a{color:var(--cyan)}
       <div id="emps"></div>
     </section>
     <section class="panel" style="margin-top:16px">
-      <h2>Deadline Countdown</h2>
+      <h2>Deadline Alerts</h2>
+      <div id="alerts"></div>
+      <h2 style="margin-top:16px">Deadline Countdown</h2>
       <div id="dls"></div>
     </section>
   </div>
+  <section class="panel wide">
+    <h2>Source Health</h2>
+    <div id="health-summary" class="muted" style="margin-bottom:8px"></div>
+    <div id="health"></div>
+  </section>
+  <section class="panel wide">
+    <h2>History Trend — candidates per patrol</h2>
+    <div id="trend" class="trend"></div>
+  </section>
 </div>
 
 <footer>
@@ -134,7 +160,9 @@ async function load(){
   $("emps").innerHTML=(s.employees||[]).map(e=>`
     <div class="emp"><div class="avatar">${icons[e.role]||"🐑"}</div>
     <div><b>${esc(e.name)}</b><span class="role">${esc(e.role)}</span>
-    <p>${esc(e.job)}</p>${(e.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}
+    <p>${esc(e.job)}</p>
+    ${e.workload?`<p class="muted">Runs: ${e.workload.runs} · handled this run: ${e.workload.handled_this_run} · total: ${e.workload.handled_total}</p>`:""}
+    ${(e.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}
     </div></div>`).join("")||"Crew standing by";
   $("dls").innerHTML=(s.deadlines||[]).filter(d=>d.days_left>=-1).slice(0,8).map(d=>`
     <div class="dl"><div class="row"><a href="${esc(d.url)}" target="_blank">${esc(d.title)}</a>
@@ -147,7 +175,34 @@ async function load(){
     <a href="${esc(c.url)}" target="_blank">${esc(c.title.slice(0,110))}</a>
     <div class="src">${esc(c.layer)} · ${esc(c.source)}</div></div>`).join("")
     :"Nothing new scored 14+ today. No filler.";
+  $("alerts").innerHTML=(s.alerts||[]).length?(s.alerts||[]).map(a=>
+    `<div class="alert ${esc(a.level)}"><b>${esc(a.level.toUpperCase())}</b> · ${esc(a.message)}</div>`).join("")
+    :'<div class="muted">No deadline alerts.</div>';
+  const sh=s.source_health||{};
+  $("health-summary").textContent=sh.uptime_pct!=null?`Uptime ${sh.uptime_pct}% · avg ${sh.avg_ms} ms · `+
+    (sh.layers||[]).map(l=>`${l.layer} ${l.ok}/${l.total}`).join(" · "):"";
+  $("health").innerHTML=(s.health||[]).map(h=>
+    `<div class="health-row"><span>${esc(h.source)} <span class="muted">${esc(h.layer)}</span></span>
+     <span class="${h.ok?"ok":"down"}">${h.ok?"up":"down "+esc(h.status)} · ${h.ms} ms</span></div>`).join("")
+    ||'<div class="muted">No patrol yet.</div>';
+  const hist=(s.history||[]).slice(-14);
+  const max=Math.max(1,...hist.map(r=>r.candidates||0));
+  $("trend").innerHTML=hist.length?hist.map(r=>
+    `<div class="col" title="${esc(r.date)}: ${r.candidates} candidates, ${r.top} scored 20+">
+     <b>${r.candidates}</b><div class="bar2" style="height:${Math.max(3,Math.round(70*(r.candidates||0)/max))}px"></div>
+     <small>${esc((r.date||"").slice(5))}</small></div>`).join("")
+    :'<div class="muted">History builds up after each patrol.</div>';
 }
+$("run-btn").addEventListener("click",async()=>{
+  const b=$("run-btn");b.disabled=true;b.textContent="Patrolling…";
+  try{
+    const r=await fetch("/api/patrol",{method:"POST"});
+    const j=await r.json().catch(()=>({}));
+    b.textContent=r.ok?"Patrol started":(j.error==="cooldown"?`Cooldown ${j.retry_in_s}s`:"Already running");
+    setTimeout(load,15000);
+  }catch(e){b.textContent="Trigger failed"}
+  setTimeout(()=>{b.disabled=false;b.textContent="Run patrol now"},4000);
+});
 load();setInterval(load,60000);
 </script>
 </body>

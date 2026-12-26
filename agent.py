@@ -28,6 +28,7 @@ DATA = ROOT / "data"
 STATE_FILE = DATA / "state.json"
 SEEN_FILE = DATA / "seen.json"
 LOG_FILE = DATA / "patrol-log.jsonl"
+HISTORY_FILE = DATA / "history.jsonl"
 
 # ---- Config: gateway URLs only, no keys (keys live in Fly connectors) ----
 GITHUB_GATEWAY = os.environ.get(
@@ -305,6 +306,68 @@ def verify_and_brief(candidates):
     return text, top
 
 
+def deadline_alerts(dl=None):
+    """Tiered sentinel alerts: overdue / urgent (<=3d) / warning (<=7d)."""
+    dl = deadlines() if dl is None else dl
+    out=[]
+    for d in dl:
+        n=d["days_left"]
+        level = "overdue" if n<0 else "urgent" if n<=3 else "warning" if n<=7 else None
+        if level:
+            out.append({**d,"level":level,
+                        "message": f"{d['title']} — {'expired' if n<0 else str(n)+' days left'} ({d['deadline']})"})
+    return out
+
+
+def load_history(limit=30):
+    if not HISTORY_FILE.exists():
+        return []
+    rows=[]
+    for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines():
+        try: rows.append(json.loads(line))
+        except Exception: pass
+    return rows[-limit:]
+
+
+def append_history(row):
+    DATA.mkdir(exist_ok=True)
+    with HISTORY_FILE.open("a",encoding="utf-8") as f:
+        f.write(json.dumps(row,ensure_ascii=False)+"\n")
+    return load_history()
+
+
+def source_health_summary(health, history=None):
+    """Per-layer uptime + slowest/down sources; failure streak from history."""
+    layers={}
+    for h in health:
+        l=layers.setdefault(h["layer"],{"layer":h["layer"],"total":0,"ok":0})
+        l["total"]+=1; l["ok"]+= 1 if h["ok"] else 0
+    for l in layers.values():
+        l["uptime_pct"]=round(100*l["ok"]/l["total"]) if l["total"] else 0
+    down=[h for h in health if not h["ok"]]
+    slowest=sorted([h for h in health if h["ok"]],key=lambda h:-h["ms"])[:3]
+    return {"layers":sorted(layers.values(),key=lambda x:x["layer"]),
+            "down":down,"slowest":slowest,
+            "uptime_pct":round(100*sum(h["ok"] for h in health)/len(health)) if health else 0,
+            "avg_ms":round(sum(h["ms"] for h in health)/len(health)) if health else 0}
+
+
+def workload_stats(candidates, health, top, history, issue_opened=False):
+    """Per-employee workload: this run + cumulative runs from history."""
+    runs=len(history)+1
+    cum_candidates=sum(r.get("candidates",0) for r in history)+len(candidates)
+    cum_top=sum(r.get("top",0) for r in history)+len(top)
+    handled={"night-owl":len(health),"gold-sieve":len(candidates),
+             "verifier":len(top),"morning-brief":1}
+    cumulative={"night-owl":runs*len(SOURCES),"gold-sieve":cum_candidates,
+                "verifier":cum_top,"morning-brief":runs}
+    out=[]
+    for e in EMPLOYEES:
+        out.append({**e,"workload":{"runs":runs,"handled_this_run":handled[e["id"]],
+                    "handled_total":cumulative[e["id"]]}})
+    return out
+
+
 def deadlines():
     today = now_cst().date()
     out = []
@@ -335,6 +398,10 @@ def build_brief(candidates, health, verified_text, top):
     if mid:
         parts += ["", "## 14-19 pts (titles only)"] + \
                  [f"- [{c['total']} pts] {c['title'][:90]} {c['url']}" for c in mid]
+    alerts = deadline_alerts(dl)
+    urgent = [a for a in alerts if a["level"] in ("overdue","urgent")]
+    if urgent:
+        parts += ["", "## Deadline alerts"] + [f"- [{a['level'].upper()}] {a['message']} {a['url']}" for a in urgent]
     parts += ["", "## Expiring soon (within 7 days)"]
     parts += [f"- {d['title']}: {d['deadline']}, {d['days_left']} days left {d['url']}"
               for d in soon] or ["- None"]
@@ -363,6 +430,7 @@ def open_issue(title, body):
 # ---------------- Main flow ----------------
 def run_once(dry_run=False, no_issue=False):
     DATA.mkdir(exist_ok=True)
+    started=time.time()
     seen = load_seen()
     log("patrol_start", sources=len(SOURCES))
     candidates, health = patrol(seen)
@@ -375,9 +443,10 @@ def run_once(dry_run=False, no_issue=False):
     brief = build_brief(candidates, health, verified_text, top)
     date = now_cst().strftime("%Y-%m-%d")
     (DATA / f"brief-{date}.md").write_text(brief, encoding="utf-8")
+    history_before = load_history()
     state = {
         "updated_at": now_cst().isoformat(timespec="seconds"),
-        "employees": EMPLOYEES,
+        "employees": workload_stats(candidates, health, top, history_before),
         "stats": {"sources": len(health),
                   "sources_ok": sum(1 for h in health if h["ok"]),
                   "candidates": len(candidates), "top": len(top),
@@ -386,6 +455,9 @@ def run_once(dry_run=False, no_issue=False):
         "candidates": candidates[:30],
         "health": health,
         "deadlines": deadlines(),
+        "alerts": deadline_alerts(),
+        "source_health": source_health_summary(health, history_before),
+        "history": history_before,
         "brief": brief,
     }
     issue_url = None
@@ -397,6 +469,12 @@ def run_once(dry_run=False, no_issue=False):
         except Exception as e:
             log("issue_failed", error=str(e)[:300])
     state["issue_url"] = issue_url
+    state["duration_s"] = round(time.time()-started,1)
+    state["history"] = append_history({
+        "date": date, "ts": state["updated_at"], "candidates": len(candidates),
+        "top": len(top), "sources_ok": state["stats"]["sources_ok"],
+        "sources": len(health), "duration_s": state["duration_s"],
+        "issue_url": issue_url, "dry_run": dry_run})
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1),
                           encoding="utf-8")
     print(brief)

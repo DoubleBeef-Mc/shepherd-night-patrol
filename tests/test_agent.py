@@ -46,3 +46,30 @@ def test_no_keys_in_config():
     src = Path(agent.__file__).read_text(encoding="utf-8")
     for bad in ["sk-", "Bearer ", "api_key =", "API_KEY ="]:
         assert bad not in src, bad
+
+
+def test_deadline_alerts_tiers():
+    dl = [{"title": "a", "deadline": "2026-12-27", "url": "u", "days_left": 1},
+          {"title": "b", "deadline": "2027-01-01", "url": "u", "days_left": 6},
+          {"title": "c", "deadline": "2027-02-01", "url": "u", "days_left": 37},
+          {"title": "d", "deadline": "2026-12-20", "url": "u", "days_left": -6}]
+    levels = {a["title"]: a["level"] for a in agent.deadline_alerts(dl)}
+    assert levels == {"a": "urgent", "b": "warning", "d": "overdue"}
+
+
+def test_source_health_summary():
+    health = [{"source": "x", "layer": "Official", "ok": True, "status": 200, "ms": 100},
+              {"source": "y", "layer": "Official", "ok": False, "status": 403, "ms": 50},
+              {"source": "z", "layer": "Curated", "ok": True, "status": 200, "ms": 300}]
+    sh = agent.source_health_summary(health)
+    assert sh["uptime_pct"] == 67 and len(sh["down"]) == 1
+    assert sh["slowest"][0]["source"] == "z"
+
+
+def test_workload_stats():
+    emps = agent.workload_stats([1, 2], [1] * 26, [1],
+                                 [{"candidates": 10, "top": 3}])
+    by_id = {e["id"]: e["workload"] for e in emps}
+    assert by_id["night-owl"]["handled_this_run"] == 26
+    assert by_id["gold-sieve"]["handled_total"] == 12
+    assert by_id["verifier"]["runs"] == 2
