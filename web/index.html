@@ -230,7 +230,47 @@ details summary{cursor:pointer;color:var(--cyan);font-size:14.5px;padding:6px 0;
 footer{color:var(--faint);font-size:13.5px;margin-top:26px;padding-top:18px;
   border-top:1px solid var(--line-soft);display:flex;gap:20px;flex-wrap:wrap;align-items:center}
 footer .tagline{font-family:var(--serif);font-style:italic;color:var(--muted);font-size:15px}
-@media(prefers-reduced-motion:reduce){
+/* find actions: save / copy / details / feedback */
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px}
+.actions button{background:rgba(14,116,144,.16);color:var(--cyan);
+  border:1px solid rgba(45,212,238,.45);box-shadow:none;padding:7px 14px;
+  font-size:13px;font-weight:600;min-height:38px}
+.actions button:hover:not(:disabled){transform:none;box-shadow:0 0 14px rgba(45,212,238,.25)}
+.actions button[aria-pressed="true"]{background:rgba(242,193,78,.18);
+  color:var(--gold);border-color:rgba(242,193,78,.65)}
+.actions button.voted-useful{background:rgba(45,212,238,.28);color:#e0fbff}
+.actions button.voted-not{background:rgba(251,113,133,.2);color:#fecdd3;
+  border-color:rgba(251,113,133,.6)}
+.detail{margin-top:11px;border:1px solid var(--line-soft);border-radius:12px;
+  padding:13px 15px;background:rgba(5,11,22,.45);font-size:13.5px;color:var(--muted)}
+.detail b{color:var(--text)}
+.detail ul{margin:6px 0 0 18px;display:grid;gap:3px}
+.detail .adj{color:var(--gold)}
+.toolbar .toggle[aria-pressed="true"]{background:rgba(242,193,78,.2);
+  color:var(--gold);border-color:rgba(242,193,78,.65)}
+.toolbar .toggle{background:#071426;color:var(--text);border:1px solid var(--line);
+  box-shadow:none;padding:10px 16px;font-size:14.5px;font-weight:600}
+.toolbar .toggle:hover{transform:none;box-shadow:none}
+.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line);
+  border-bottom-width:2px;border-radius:5px;padding:1px 6px;color:var(--muted)}
+.saved-row{display:flex;justify-content:space-between;gap:12px;align-items:center;
+  padding:10px 0;border-bottom:1px dashed var(--line-soft)}
+.saved-row:last-child{border-bottom:0}
+.saved-row a{color:var(--text);text-decoration:none;font-size:15px}
+.saved-row a:hover{color:var(--cyan)}
+.saved-row button{background:none;border:1px solid var(--line);color:var(--muted);
+  box-shadow:none;padding:6px 13px;font-size:13px;min-height:36px;font-weight:600}
+.saved-row button:hover{transform:none;box-shadow:none;color:var(--red)}
+.learn-note{padding:9px 0;border-bottom:1px dashed var(--line-soft);color:var(--muted);font-size:14.5px}
+.learn-note:last-child{border-bottom:0}
+.learn-note b{color:var(--gold)}
+.toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);z-index:9;
+  background:#0e213d;color:var(--text);border:1px solid rgba(45,212,238,.55);
+  border-radius:999px;padding:11px 22px;font-size:14.5px;opacity:0;pointer-events:none;
+  transition:opacity .25s,transform .25s;box-shadow:0 14px 40px rgba(0,0,0,.5);
+  max-width:min(92vw,560px);text-align:center}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media(prefers-reduced-motion:reduce){.toast{transition:none}
   .route path,.dot.red,.status i,.lantern{animation:none}
   html{scroll-behavior:auto} button{transition:none}}
 </style>
@@ -400,7 +440,7 @@ footer .tagline{font-family:var(--serif);font-style:italic;color:var(--muted);fo
   <section class="panel">
     <h2>Today's New Finds <span class="count" id="finds-count"></span></h2>
     <div class="toolbar">
-      <input id="q" type="search" placeholder="Search finds, sources, signals…" aria-label="Search finds">
+      <input id="q" type="search" placeholder="Search finds, sources, signals…  ( / )" aria-label="Search finds">
       <select id="layer" aria-label="Filter by layer">
         <option value="">All layers</option><option>Official</option>
         <option>Curated</option><option>Aggregator</option><option>Community</option>
@@ -409,6 +449,12 @@ footer .tagline{font-family:var(--serif);font-style:italic;color:var(--muted);fo
         <option value="14">14+ pts</option><option value="20">20+ pts</option>
         <option value="0">All scores</option>
       </select>
+      <select id="sort" aria-label="Sort finds">
+        <option value="score">Top score</option>
+        <option value="newest">Newest first</option>
+        <option value="engagement">Most discussed</option>
+      </select>
+      <button id="saved-only" class="toggle" type="button" aria-pressed="false">Saved only <span id="saved-count"></span></button>
     </div>
     <div id="cands"><div class="empty">Patrolling…</div></div>
   </section>
@@ -425,6 +471,15 @@ footer .tagline{font-family:var(--serif);font-style:italic;color:var(--muted);fo
       <div id="dls"></div>
     </section>
   </div>
+
+  <section class="panel">
+    <h2>Saved Finds <span class="count" id="saved-panel-count"></span></h2>
+    <div id="saved-list"><div class="empty">Nothing saved yet — tap Save on a find and it stays here on this device.</div></div>
+  </section>
+  <section class="panel">
+    <h2>What the Agent Learned <span class="count" id="learn-summary"></span></h2>
+    <div id="learned"><div class="empty">Mark finds Useful / Not useful and Gold Sieve recalibrates its scoring.</div></div>
+  </section>
 
   <section class="panel wide">
     <h2>Source Health <span class="count" id="health-summary"></span></h2>
@@ -446,12 +501,25 @@ footer .tagline{font-family:var(--serif);font-style:italic;color:var(--muted);fo
   <span>The owner makes the final call; the agent only collects and organizes.</span>
 </footer>
 </div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let STATE=null;
 const DEMO=new URLSearchParams(location.search).has("demo");
+/* Saved finds + verdicts live on this device; verdicts also go to the
+   agent so its scoring recalibrates (see What the Agent Learned). */
+const store={
+  get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},
+  set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+let SAVED=store.get("shepherd-saved",{});   // key -> find snapshot
+let VOTES=store.get("shepherd-votes",{});   // key -> useful|not_useful
+let savedOnly=false;
+const keyOf=c=>c.fp||c.url||c.title;
+let toastTimer=null;
+function toast(msg){const t=$("toast");t.textContent=msg;t.classList.add("show");
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove("show"),3200)}
 const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
 function countUp(el,target){
   if(target==null||isNaN(target)){el.textContent="–";return}
@@ -510,7 +578,8 @@ async function load(){
     <span class="days ${d.days_left<=3?"urgent":""}">${d.days_left<0?"expired":d.days_left+"d left"}</span></div>
     <div class="bar"><i style="width:${Math.max(4,Math.min(100,100-d.days_left*7))}%"></i></div></div>`
   ).join("")||'<div class="empty">No deadlines on watch.</div>';
-  renderCands();
+  renderCands();renderSaved();renderLearned(s.reflection);
+  if((s.errors||[]).length)toast("Heads up: "+s.errors[0]);
   $("alerts").innerHTML=(s.alerts||[]).length?(s.alerts||[]).map(a=>
     `<div class="alert ${esc(a.level)}"><b>${esc(a.level.toUpperCase())}</b><span>${esc(a.message)}</span></div>`).join("")
     :'<div class="empty">No deadline alerts tonight.</div>';
@@ -556,23 +625,129 @@ function dims(c){
   return `<div class="dims">${Object.entries(c.dims).map(([k,v])=>
     `<div class="dim"><span>${esc(k)}</span><span class="bar"><i style="width:${Math.min(100,v*20)}%"></i></span><b>${v}</b></div>`).join("")}</div>`;
 }
+function detailHtml(c){
+  const sig=c.signals||{};
+  const rows=[];
+  rows.push(`<li><b>Why this score:</b> six dimensions below, adjusted only by checkable signals`+
+    (c.adjustment?` and a reflected correction of <span class="adj">${c.adjustment>0?"+":""}${c.adjustment}</span> learned from your verdicts`:"")+`.</li>`);
+  if((c.strong||[]).length)rows.push(`<li><b>Strong signals:</b> ${esc(c.strong.join(", "))}</li>`);
+  if((sig.amounts||[]).length)rows.push(`<li><b>Stated amounts:</b> ${esc(sig.amounts.join(", "))}</li>`);
+  if((sig.flags||[]).length)rows.push(`<li><b>Threshold flags:</b> ${esc(sig.flags.map(f=>String(f).replaceAll("_"," ")).join(", "))} — verify on the official page before claiming.</li>`);
+  if(sig.engagement_total)rows.push(`<li><b>Discussion:</b> ${sig.engagement_total} points/replies where reported.</li>`);
+  if(sig.age_hours!=null)rows.push(`<li><b>Age:</b> published about ${sig.age_hours}h ago.</li>`);
+  if((c.cluster_urls||[]).length>1)rows.push(`<li><b>Same story, other reports:</b> `+
+    c.cluster_urls.map(u=>`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(String(u).replace(/^https?:\/\//,"").slice(0,52))}</a>`).join(" · ")+`</li>`);
+  rows.push(`<li><b>Next step:</b> open the official page, confirm quota / card / region / deadline, then claim. The agent never auto-claims.</li>`);
+  return `<div class="detail" hidden><b>Details</b><ul>${rows.join("")}</ul>${dims(c)}</div>`;
+}
 function renderCands(){
   const s=STATE||{};const q=($("q").value||"").toLowerCase();
-  const layer=$("layer").value,min=+$("minscore").value;
-  const top=(s.candidates||[]).filter(c=>c.total>=min)
+  const layer=$("layer").value,min=+$("minscore").value,sort=$("sort").value;
+  let top=(s.candidates||[]).filter(c=>c.total>=min)
     .filter(c=>!layer||c.layer===layer)
-    .filter(c=>!q||JSON.stringify(c).toLowerCase().includes(q)).slice(0,12);
+    .filter(c=>!savedOnly||SAVED[keyOf(c)])
+    .filter(c=>!q||JSON.stringify(c).toLowerCase().includes(q));
+  if(sort==="newest")top=[...top].sort((a,b)=>
+    ((a.signals||{}).age_hours??1e9)-((b.signals||{}).age_hours??1e9));
+  else if(sort==="engagement")top=[...top].sort((a,b)=>
+    ((b.signals||{}).engagement_total||0)-((a.signals||{}).engagement_total||0));
+  else top=[...top].sort((a,b)=>b.total-a.total);
+  top=top.slice(0,12);
   $("finds-count").textContent=top.length?`${top.length} shown`:"";
-  $("cands").innerHTML=top.length?top.map(c=>`
-    <article class="cand">
+  $("cands").innerHTML=top.length?top.map(c=>{
+    const k=keyOf(c),saved=!!SAVED[k],vote=VOTES[k];
+    return `
+    <article class="cand" data-key="${esc(k)}">
       <div class="score-badge"><b>${c.total}</b><span>POINTS</span></div>
       <div><a class="title" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String(c.title).slice(0,140))}</a>
       <div class="src">${esc(c.layer)} · ${esc((c.cluster_sources||[c.source]).join(", "))}</div>
-      <div>${chips(c)}</div>${dims(c)}</div>
-    </article>`).join("")
-    :'<div class="empty">No finds match. Try a lower score or clear the search — the patrol itself found nothing to pad.</div>';
+      <div>${chips(c)}</div>${dims(c)}
+      <div class="actions">
+        <button type="button" data-act="save" aria-pressed="${saved}">${saved?"Saved":"Save"}</button>
+        <button type="button" data-act="detail" aria-expanded="false">Details</button>
+        <button type="button" data-act="copy">Copy link</button>
+        <button type="button" data-act="useful" class="${vote==="useful"?"voted-useful":""}" aria-pressed="${vote==="useful"}">Useful</button>
+        <button type="button" data-act="not_useful" class="${vote==="not_useful"?"voted-not":""}" aria-pressed="${vote==="not_useful"}">Not useful</button>
+      </div>
+      ${detailHtml(c)}
+      </div>
+    </article>`}).join("")
+    :`<div class="empty">${savedOnly?"No saved finds match — save one above, or turn Saved only off."
+      :"No finds match. Try a lower score or clear the search — the patrol itself found nothing to pad."}</div>`;
 }
-["q","layer","minscore"].forEach(id=>$(id).addEventListener("input",renderCands));
+function renderSaved(){
+  const items=Object.values(SAVED);
+  $("saved-count").textContent=items.length?`(${items.length})`:"";
+  $("saved-panel-count").textContent=items.length?`${items.length} on this device`:"";
+  $("saved-list").innerHTML=items.length?items.map(c=>`
+    <div class="saved-row"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String(c.title).slice(0,110))}</a>
+    <span class="muted">${c.total!=null?esc(c.total)+" pts":""}</span>
+    <button type="button" data-unsave="${esc(keyOf(c))}">Remove</button></div>`).join("")
+    :'<div class="empty">Nothing saved yet — tap Save on a find and it stays here on this device.</div>';
+}
+function renderLearned(r){
+  if(!r){$("learned").innerHTML='<div class="empty">Mark finds Useful / Not useful and Gold Sieve recalibrates its scoring.</div>';return}
+  const fb=r.feedback||{};
+  $("learn-summary").textContent=(fb.useful+fb.not_useful)?
+    `${fb.useful} useful / ${fb.not_useful} not`+(fb.precision!=null?` · precision ${fb.precision}`:""):"";
+  $("learned").innerHTML=(r.notes||[]).map(n=>
+    `<div class="learn-note">${esc(n).replace(/([+-]\d+(?:\.\d+)?) next patrol/,"<b>$1</b> next patrol")}</div>`).join("")
+    ||'<div class="empty">No lessons yet.</div>';
+}
+async function sendVote(c,vote){
+  if(DEMO){toast("Demo mode: verdict kept on this device only.");return}
+  try{
+    const r=await fetch("/api/feedback",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({vote,fp:keyOf(c),title:c.title,source:c.source,
+                           layer:c.layer,total:c.total})});
+    const j=await r.json().catch(()=>({}));
+    if(r.ok&&j.reflection){renderLearned(j.reflection);
+      toast(vote==="useful"?"Marked useful — Gold Sieve will favour this source."
+                           :"Marked not useful — Gold Sieve will cool on this source.")}
+    else if(r.status===409)toast("Already counted — one verdict per find.");
+    else toast("Verdict saved on this device; agent will sync next patrol.");
+  }catch(e){toast("Verdict saved on this device; agent will sync next patrol.")}
+}
+$("cands").addEventListener("click",e=>{
+  const btn=e.target.closest("button[data-act]");if(!btn)return;
+  const card=btn.closest(".cand"),k=card.dataset.key;
+  const c=(STATE.candidates||[]).find(x=>keyOf(x)===k);if(!c)return;
+  const act=btn.dataset.act;
+  if(act==="save"){
+    if(SAVED[k]){delete SAVED[k];toast("Removed from saved finds.")}
+    else{SAVED[k]={fp:c.fp,url:c.url,title:c.title,total:c.total,
+                   source:c.source,layer:c.layer};toast("Saved — find it under Saved Finds.")}
+    store.set("shepherd-saved",SAVED);renderCands();renderSaved();
+  }else if(act==="detail"){
+    const d=card.querySelector(".detail"),open=d.hidden;
+    d.hidden=!open;btn.setAttribute("aria-expanded",String(open));
+    btn.textContent=open?"Hide details":"Details";
+  }else if(act==="copy"){
+    const done=()=>toast("Link copied.");
+    if(navigator.clipboard&&navigator.clipboard.writeText)
+      navigator.clipboard.writeText(c.url).then(done).catch(()=>toast(c.url));
+    else toast(c.url);
+  }else if(act==="useful"||act==="not_useful"){
+    if(VOTES[k]===act){toast("Already counted — one verdict per find.");return}
+    VOTES[k]=act;store.set("shepherd-votes",VOTES);renderCands();sendVote(c,act);
+  }
+});
+$("saved-list").addEventListener("click",e=>{
+  const btn=e.target.closest("button[data-unsave]");if(!btn)return;
+  delete SAVED[btn.dataset.unsave];store.set("shepherd-saved",SAVED);
+  renderSaved();renderCands();toast("Removed from saved finds.");
+});
+$("saved-only").addEventListener("click",()=>{
+  savedOnly=!savedOnly;
+  $("saved-only").setAttribute("aria-pressed",String(savedOnly));renderCands();
+});
+["q","layer","minscore","sort"].forEach(id=>$(id).addEventListener("input",renderCands));
+document.addEventListener("keydown",e=>{
+  const typing=/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+  if(e.key==="/"&&!typing){e.preventDefault();$("q").focus()}
+  else if(e.key==="Escape"&&typing){$("q").value="";renderCands();$("q").blur()}
+});
 load();if(!DEMO)setInterval(load,60000);
 </script>
 </body>

@@ -17,7 +17,7 @@ Usage:
   python3 agent.py serve          # night-patrol dashboard (default 8080)
   python3 agent.py demo           # labelled demo state, no network/model/issue
 """
-import argparse, gzip, hashlib, json, math, os, re, sys, time
+import argparse, gzip, hashlib, json, math, os, random, re, sys, time
 from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
 from email.utils import parsedate_to_datetime
 import urllib.request, urllib.error
@@ -32,6 +32,13 @@ STATE_FILE = DATA / "state.json"
 SEEN_FILE = DATA / "seen.json"
 LOG_FILE = DATA / "patrol-log.jsonl"
 HISTORY_FILE = DATA / "history.jsonl"
+FEEDBACK_FILE = DATA / "feedback.jsonl"
+REFLECTION_FILE = DATA / "reflection.json"
+PENDING_ISSUE_FILE = DATA / "pending-issue.json"
+# Extra attempts (beyond the first) for transient failures only.
+FETCH_RETRIES = int(os.environ.get("FETCH_RETRIES", "2"))
+LLM_RETRIES = int(os.environ.get("LLM_RETRIES", "2"))
+RETRYABLE_STATUS = {0, 408, 429, 500, 502, 503, 504}
 
 # ---- Config: gateway URLs only, no keys (keys live in Fly connectors) ----
 GITHUB_GATEWAY = os.environ.get(
@@ -178,20 +185,48 @@ def log(event, **kw):
 
 
 # ---------------- Night Owl: patrol fetching ----------------
-def fetch(url, timeout=15):
+def retry_delay(attempt, retry_after=None):
+    """Exponential backoff with jitter; honour Retry-After, capped at 30s."""
+    if retry_after:
+        try:
+            return min(30.0, max(0.0, float(retry_after)))
+        except (TypeError, ValueError):
+            pass
+    return min(8.0, 0.8 * (2 ** attempt)) + random.uniform(0, 0.3)
+
+
+def fetch(url, timeout=15, retries=None, sleep=time.sleep):
+    """Fetch with bounded retries on transient failures only (timeout,
+    408/429/5xx). A 403/404 is an answer, not a hiccup — never retried.
+    Returns (status, body, ms, attempts)."""
+    retries = FETCH_RETRIES if retries is None else retries
     t0 = time.time()
-    try:
-        req = urllib.request.Request(url, headers=UA)
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            body = r.read(2_000_000)
-            if r.headers.get("Content-Encoding") == "gzip":
+    status, body = 0, b""
+    for attempt in range(retries + 1):
+        retry_after = None
+        try:
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                body = r.read(2_000_000)
+                if r.headers.get("Content-Encoding") == "gzip":
+                    try:
+                        body = gzip.decompress(body)
+                    except Exception:
+                        pass
+                status = r.status
+        except Exception as e:
+            status = getattr(e, "code", None) or 0
+            body = str(e).encode()
+            headers = getattr(e, "headers", None) or getattr(e, "hdrs", None)
+            if headers is not None:
                 try:
-                    body = gzip.decompress(body)
+                    retry_after = headers.get("Retry-After")
                 except Exception:
-                    pass
-            return r.status, body, round((time.time() - t0) * 1000)
-    except Exception as e:
-        return getattr(e, "code", None) or 0, str(e).encode(), round((time.time() - t0) * 1000)
+                    retry_after = None
+        if status not in RETRYABLE_STATUS or attempt >= retries:
+            return status, body, round((time.time() - t0) * 1000), attempt + 1
+        sleep(retry_delay(attempt, retry_after))
+    return status, body, round((time.time() - t0) * 1000), retries + 1
 
 
 def parse_feed(body):
@@ -434,8 +469,10 @@ def cluster_candidates(candidates):
     return sorted(clusters, key=lambda c: -c["total"])
 
 # ---------------- Gold Sieve: six-dimension scoring ----------------
-def score(item, layer):
-    """Six heuristic dimensions: value/timeliness/threshold/credibility/risk/novelty, 0-5 each, 30 total."""
+def score(item, layer, source="", adjustments=None):
+    """Six heuristic dimensions: value/timeliness/threshold/credibility/risk/novelty, 0-5 each, 30 total.
+    `adjustments` is the reflected correction learned from owner feedback
+    (bounded, and it can never lift a weak/generic lead over the caps)."""
     t = item["title"].lower()
     if any(w in t for w in REDLINE):
         return None
@@ -480,26 +517,39 @@ def score(item, layer):
         total = min(total, 19)  # bare nav label like "Startup Credits"
     if not strong:
         total = min(total, 19)
+    # Reflected correction: learned from owner feedback, hard-bounded, and
+    # re-capped afterwards so it can rank real finds but never invent one.
+    adj = 0.0
+    if adjustments:
+        adj = float((adjustments.get("sources") or {}).get(source, 0) or 0) \
+            + float((adjustments.get("layers") or {}).get(layer, 0) or 0)
+        adj = max(-3.0, min(3.0, adj))
+    if adj:
+        total = round(max(0, min(30, total + adj)), 1)
+        if not strong or (generic and not signals["amounts"]) or \
+                (len(item["title"]) < 25 and not signals["amounts"]):
+            total = min(total, 19)
     return {"dims": dims, "total": total, "strong": strong, "hits": hits,
-            "signals": signals}
+            "signals": signals, "adjustment": round(adj, 2)}
 
 
-def patrol(seen):
-    """Night Owl patrol + Gold Sieve pre-screen. Returns (candidates, source health)."""
+def patrol(seen, adjustments=None):
+    """Night Owl patrol + Gold Sieve pre-screen. Returns (candidates, source health).
+    `adjustments` carries the agent's reflected score corrections (see reflect())."""
     with ThreadPoolExecutor(max_workers=10) as ex:
         fetched = list(ex.map(lambda s: fetch(s[2]), SOURCES))
     candidates, health = [], []
-    for (name, layer, url, kind), (status, body, ms) in zip(SOURCES, fetched):
+    for (name, layer, url, kind), (status, body, ms, attempts) in zip(SOURCES, fetched):
         ok = status == 200
         health.append({"source": name, "layer": layer, "ok": ok,
-                       "status": status, "ms": ms})
+                       "status": status, "ms": ms, "attempts": attempts})
         if not ok:
             continue
         for item in extract(kind, body, url):
             fp = fingerprint(item)
             if fp in seen:
                 continue
-            s = score(item, layer)
+            s = score(item, layer, source=name, adjustments=adjustments)
             if s is None:
                 continue
             seen.add(fp)
@@ -509,18 +559,144 @@ def patrol(seen):
     return cluster_candidates(candidates), health
 
 
+# ---------------- Self-reflection: learn from owner feedback ----------------
+def record_feedback(entry):
+    """Store one owner verdict (useful / not_useful) on a find. Fields are
+    clipped and validated — this endpoint faces the public dashboard."""
+    vote = str(entry.get("vote") or "")
+    if vote not in ("useful", "not_useful"):
+        raise ValueError("vote must be useful or not_useful")
+    row = {"ts": now_cst().isoformat(timespec="seconds"), "vote": vote,
+           "fp": str(entry.get("fp") or "")[:64],
+           "title": str(entry.get("title") or "")[:220],
+           "source": str(entry.get("source") or "")[:80],
+           "layer": str(entry.get("layer") or "")[:30],
+           "total": entry.get("total") if isinstance(entry.get("total"), (int, float)) else None}
+    DATA.mkdir(exist_ok=True)
+    with FEEDBACK_FILE.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return row
+
+
+def load_feedback():
+    if not FEEDBACK_FILE.exists():
+        return []
+    rows = []
+    for line in FEEDBACK_FILE.read_text(encoding="utf-8").splitlines():
+        try:
+            rows.append(json.loads(line))
+        except Exception:
+            pass
+    return rows
+
+
+def _learned_adjustment(useful, not_useful):
+    """Bounded correction: needs >=2 verdicts, scales with agreement, +-2 max."""
+    n = useful + not_useful
+    if n < 2:
+        return 0.0
+    adj = round(max(-2.0, min(2.0, (useful - not_useful) / n * 2)), 2)
+    return adj if abs(adj) >= 0.3 else 0.0
+
+
+def reflect(feedback=None, save=True):
+    """The agent reviews its own track record: owner verdicts become small,
+    bounded score corrections per source and per layer for the next patrol.
+    It reports what it learned instead of silently drifting."""
+    feedback = load_feedback() if feedback is None else feedback
+    buckets = {"sources": {}, "layers": {}}
+    for row in feedback:
+        for kind, key in (("sources", row.get("source")), ("layers", row.get("layer"))):
+            if not key:
+                continue
+            b = buckets[kind].setdefault(key, {"useful": 0, "not_useful": 0})
+            if row.get("vote") in b:
+                b[row["vote"]] += 1
+    adjustments = {"sources": {}, "layers": {}}
+    notes = []
+    for kind in ("sources", "layers"):
+        for key, b in sorted(buckets[kind].items()):
+            adj = _learned_adjustment(b["useful"], b["not_useful"])
+            if adj:
+                adjustments[kind][key] = adj
+                notes.append(f"{key}: {b['useful']} useful / {b['not_useful']} not — "
+                             f"scores {'+' if adj > 0 else ''}{adj} next patrol")
+    useful = sum(1 for r in feedback if r.get("vote") == "useful")
+    not_useful = sum(1 for r in feedback if r.get("vote") == "not_useful")
+    total_votes = useful + not_useful
+    reflection = {
+        "updated_at": now_cst().isoformat(timespec="seconds"),
+        "feedback": {"useful": useful, "not_useful": not_useful,
+                     "precision": round(useful / total_votes, 2) if total_votes else None},
+        "adjustments": adjustments,
+        "notes": notes or (["No verdicts yet — mark finds Useful / Not useful "
+                            "on the dashboard and the sieve recalibrates."]
+                           if not total_votes else
+                           ["Verdicts recorded; no source has enough agreement "
+                            "yet to move its score."]),
+    }
+    if save:
+        DATA.mkdir(exist_ok=True)
+        REFLECTION_FILE.write_text(json.dumps(reflection, ensure_ascii=False, indent=1),
+                                   encoding="utf-8")
+    return reflection
+
+
+# ---------------- Pending-issue queue: a failed brief is never lost ----------------
+def save_pending_issue(title, body, error=""):
+    DATA.mkdir(exist_ok=True)
+    PENDING_ISSUE_FILE.write_text(json.dumps(
+        {"title": title, "body": body, "error": str(error)[:300],
+         "queued_at": now_cst().isoformat(timespec="seconds")},
+        ensure_ascii=False), encoding="utf-8")
+
+
+def load_pending_issue():
+    if PENDING_ISSUE_FILE.exists():
+        try:
+            return json.loads(PENDING_ISSUE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+    return None
+
+
+def clear_pending_issue():
+    try:
+        PENDING_ISSUE_FILE.unlink()
+    except FileNotFoundError:
+        pass
+
+
 # ---------------- Verifier + Morning Brief: model check and brief ----------------
-def llm(messages, max_tokens=4000):
-    """Call Sybil through the Fly Custom API connector. No Authorization
-    header — the gateway recognizes the Sprite and attaches the stored key."""
+def llm(messages, max_tokens=4000, retries=None, sleep=time.sleep):
+    """Call Sybil through the Fly Custom API connector. No credential header —
+    the gateway recognizes the Sprite and attaches the stored key.
+    Transient failures (timeout / 429 / 5xx) retry with backoff; a 4xx
+    answer is final and raised at once."""
+    retries = LLM_RETRIES if retries is None else retries
     payload = json.dumps({"model": MODEL, "messages": messages,
                           "max_tokens": max_tokens}).encode()
-    req = urllib.request.Request(
-        SYBIL_GATEWAY + "/chat/completions", data=payload,
-        headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        data = json.loads(r.read())
-    return data["choices"][0]["message"]["content"]
+    last_error = None
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            SYBIL_GATEWAY + "/chat/completions", data=payload,
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = json.loads(r.read())
+            content = data["choices"][0]["message"]["content"]
+            if content and content.strip():
+                return content
+            last_error = RuntimeError("model returned empty content")
+        except Exception as e:
+            last_error = e
+            status = getattr(e, "code", None) or 0
+            if status not in RETRYABLE_STATUS:
+                raise
+        if attempt < retries:
+            log("llm_retry", attempt=attempt + 1, error=str(last_error)[:200])
+            sleep(retry_delay(attempt))
+    raise last_error
 
 
 VERIFY_PROMPT = """You are "Verifier", a fact-checker for free AI resources. Below are today's patrol leads that scored 20+ in pre-screening.
@@ -531,9 +707,11 @@ Output Markdown in English, one section per lead, verdict first, pitfalls up fro
 
 
 def verify_and_brief(candidates):
+    """Returns (verified_text, top, error). A model outage degrades to a
+    pre-screened brief instead of killing the whole patrol round."""
     top = [c for c in candidates if c["total"] >= 20][:12]
     if not top:
-        return None, top
+        return None, top, None
     lines = [f"- [{c['total']} pts][{c['layer']} · {c['source']}] {c['title']} {c['url']} "
              f"| cluster: {c.get('cluster_size', 1)} report(s) from {', '.join(c.get('cluster_sources', [c['source']]))} "
              f"| amounts: {', '.join(c['signals']['amounts']) or 'none stated'} "
@@ -541,9 +719,13 @@ def verify_and_brief(candidates):
              f"| engagement: {c['signals']['engagement_total']} "
              f"| age_hours: {c['signals']['age_hours']}"
              for c in top]
-    text = llm([{"role": "system", "content": VERIFY_PROMPT},
-                {"role": "user", "content": "Today's candidates:\n" + "\n".join(lines)}])
-    return text, top
+    try:
+        text = llm([{"role": "system", "content": VERIFY_PROMPT},
+                    {"role": "user", "content": "Today's candidates:\n" + "\n".join(lines)}])
+    except Exception as e:
+        log("verify_failed", error=str(e)[:300])
+        return None, top, str(e)[:300]
+    return text, top, None
 
 
 def deadline_alerts(dl=None):
@@ -632,7 +814,8 @@ def _signal_chips(c):
     return " · ".join(chips) or "no extracted signals"
 
 
-def build_brief(candidates, health, verified_text, top):
+def build_brief(candidates, health, verified_text, top, reflection=None,
+                verified_error=None):
     date = now_cst().strftime("%Y-%m-%d")
     ok_n = sum(1 for h in health if h["ok"])
     dl = deadlines()
@@ -660,11 +843,15 @@ def build_brief(candidates, health, verified_text, top):
         parts.append("No story scored 20+ today. The patrol still ran; "
                      "silence here means nothing cleared the bar, not that nobody looked.")
     parts += ["", "## New finds (verified)"]
+    if verified_error:
+        parts.append(f"_Verifier unavailable this round ({verified_error}); "
+                     "finds below are pre-screened only and will be re-checked "
+                     "next patrol. Nothing was invented to fill the gap._")
     if verified_text:
         parts.append(verified_text)
     elif top:
         for c in top:
-            dims = " / ".join(f"{k} {v}" for k, v in c["dims"].items())
+            dims = " / ".join(f"{k} {v}" for k, v in (c.get("dims") or {}).items())
             parts += [f"### [{c['total']} pts] {c['title'][:120]}",
                       f"- Source: {c['layer']} · {', '.join(c.get('cluster_sources', [c['source']]))} — {c['url']}",
                       f"- Signals: {_signal_chips(c)}",
@@ -690,6 +877,14 @@ def build_brief(candidates, health, verified_text, top):
               f"{ok_n}/{len(health)} sources up ({layer_line})."]
     if bad:
         parts.append("Down: " + ", ".join(f"{h['source']} ({h['status']})" for h in bad))
+    if reflection:
+        fb = reflection.get("feedback") or {}
+        parts += ["", "## What the agent learned",
+                  f"Owner verdicts so far: {fb.get('useful', 0)} useful / "
+                  f"{fb.get('not_useful', 0)} not useful"
+                  + (f" (precision {fb['precision']})" if fb.get("precision") is not None else "")
+                  + "."]
+        parts += [f"- {n}" for n in reflection.get("notes", [])]
     parts += ["", "## How to read this brief",
               "Scores are six-dimension pre-screening (value / timeliness / threshold / "
               "credibility / risk / novelty), adjusted only by checkable signals: stated "
@@ -702,32 +897,86 @@ def build_brief(candidates, health, verified_text, top):
     return "\n".join(parts)
 
 
-def open_issue(title, body):
-    """Open an issue through the Fly GitHub connector. No Authorization header."""
+def _find_existing_issue(title):
+    """Idempotency guard: if an issue with this exact title already exists
+    (e.g. a POST landed but its response was lost), reuse it, never duplicate."""
+    req = urllib.request.Request(
+        f"{GITHUB_GATEWAY}/repos/{BRIEF_REPO}/issues?state=all&per_page=30",
+        headers={"Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        issues = json.loads(r.read())
+    for issue in issues if isinstance(issues, list) else []:
+        if issue.get("title") == title and "pull_request" not in issue:
+            return issue
+    return None
+
+
+def open_issue(title, body, retries=2, sleep=time.sleep):
+    """Open an issue through the Fly GitHub connector (no credential header).
+    Retries transient failures, re-checking for an existing issue before
+    every attempt so a lost response cannot create a duplicate."""
     payload = json.dumps({"title": title, "body": body,
                           "labels": ["night-patrol"]}).encode()
-    req = urllib.request.Request(
-        f"{GITHUB_GATEWAY}/repos/{BRIEF_REPO}/issues", data=payload,
-        headers={"Content-Type": "application/json",
-                 "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read())
+    last_error = None
+    for attempt in range(retries + 1):
+        try:
+            existing = _find_existing_issue(title)
+            if existing:
+                return existing
+        except Exception:
+            pass  # the check is a guard, not a gate
+        req = urllib.request.Request(
+            f"{GITHUB_GATEWAY}/repos/{BRIEF_REPO}/issues", data=payload,
+            headers={"Content-Type": "application/json",
+                     "Accept": "application/vnd.github+json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read())
+        except Exception as e:
+            last_error = e
+            status = getattr(e, "code", None) or 0
+            if status not in RETRYABLE_STATUS:
+                raise
+        if attempt < retries:
+            log("issue_retry", attempt=attempt + 1, error=str(last_error)[:200])
+            sleep(retry_delay(attempt))
+    raise last_error
 
 
 # ---------------- Main flow ----------------
 def run_once(dry_run=False, no_issue=False):
     DATA.mkdir(exist_ok=True)
     started=time.time()
+    errors = []
+    # Reflect first: yesterday's owner verdicts recalibrate today's sieve.
+    reflection = reflect()
+    # A brief that failed to post last round goes out before new work.
+    if not dry_run and not no_issue:
+        pending = load_pending_issue()
+        if pending:
+            try:
+                issue = open_issue(pending["title"], pending["body"])
+                clear_pending_issue()
+                log("pending_issue_opened", url=issue.get("html_url"))
+            except Exception as e:
+                errors.append(f"pending issue still queued: {str(e)[:200]}")
+                log("pending_issue_failed", error=str(e)[:300])
     seen = load_seen()
     log("patrol_start", sources=len(SOURCES))
-    candidates, health = patrol(seen)
+    candidates, health = patrol(seen, adjustments=reflection["adjustments"])
     save_seen(seen)
     log("patrol_done", candidates=len(candidates),
         top=sum(1 for c in candidates if c["total"] >= 20),
         sources_ok=sum(1 for h in health if h["ok"]))
-    verified_text, top = (None, [c for c in candidates if c["total"] >= 20][:12]) \
-        if dry_run else verify_and_brief(candidates)
-    brief = build_brief(candidates, health, verified_text, top)
+    if dry_run:
+        verified_text, top, verified_error = \
+            None, [c for c in candidates if c["total"] >= 20][:12], None
+    else:
+        verified_text, top, verified_error = verify_and_brief(candidates)
+    if verified_error:
+        errors.append(f"verifier unavailable: {verified_error}")
+    brief = build_brief(candidates, health, verified_text, top,
+                        reflection=reflection, verified_error=verified_error)
     date = now_cst().strftime("%Y-%m-%d")
     (DATA / f"brief-{date}.md").write_text(brief, encoding="utf-8")
     history_before = load_history()
@@ -749,16 +998,24 @@ def run_once(dry_run=False, no_issue=False):
         "source_health": source_health_summary(health, history_before),
         "history": history_before,
         "brief": brief,
+        "reflection": reflection,
+        "errors": errors,
     }
     issue_url = None
     if not dry_run and not no_issue:
+        title = f"Shepherd Night Patrol Brief {date}"
         try:
-            issue = open_issue(f"Shepherd Night Patrol Brief {date}", brief)
+            issue = open_issue(title, brief)
             issue_url = issue.get("html_url")
+            clear_pending_issue()
             log("issue_opened", url=issue_url)
         except Exception as e:
-            log("issue_failed", error=str(e)[:300])
+            # Never lose a brief: queue it for the next round.
+            save_pending_issue(title, brief, e)
+            errors.append(f"issue queued for retry: {str(e)[:200]}")
+            log("issue_failed_queued", error=str(e)[:300])
     state["issue_url"] = issue_url
+    state["pending_issue"] = load_pending_issue() is not None
     state["duration_s"] = round(time.time()-started,1)
     state["history"] = append_history({
         "date": date, "ts": state["updated_at"], "candidates": len(candidates),
@@ -791,6 +1048,8 @@ def demo_state():
                 "engagement": {"points": 128, "comments": 34}}
         sc = score(item, layer) or {"dims": {}, "signals": enrich_signals(item)}
         candidates.append({**item, "source": source, "layer": layer,
+                           "fp": fingerprint(item), "adjustment": 0,
+                           "strong": sc.get("strong", []), "hits": sc.get("hits", []),
                            "total": total, "dims": sc["dims"],
                            "signals": sc["signals"], "cluster_size": 3,
                            "cluster_sources": [source, "AIHOT Picks", "HN free AI"],
@@ -814,7 +1073,14 @@ def demo_state():
             "history": [{"date": f"2026-12-{d}", "candidates": n, "top": t}
                         for d, n, t in [(21, 12, 2), (22, 18, 3), (23, 9, 1),
                                         (24, 22, 4), (25, 15, 2), (26, 27, 5)]],
-            "brief": brief, "issue_url": None, "duration_s": 0}
+            "brief": brief, "issue_url": None, "duration_s": 0,
+            "errors": [], "pending_issue": False,
+            "reflection": reflect(feedback=[
+                {"vote": "useful", "source": "Example Cloud Blog", "layer": "Official"},
+                {"vote": "useful", "source": "Example Cloud Blog", "layer": "Official"},
+                {"vote": "not_useful", "source": "HN free AI", "layer": "Community"},
+                {"vote": "not_useful", "source": "HN free AI", "layer": "Community"},
+            ], save=False)}
 
 
 def run_demo():
@@ -827,17 +1093,37 @@ def run_demo():
     return state
 
 
+def loop_retry_delay(attempt):
+    """Resident-loop retry backoff: 5m, 10m, 20m … capped at 1h."""
+    return min(3600, 300 * (2 ** attempt))
+
+
 def loop():
     log("loop_start", run_hour_cst=RUN_HOUR_CST)
     last_run_date = None
+    failures = 0
+    next_retry_at = 0.0
     while True:
         n = now_cst()
-        if n.hour == RUN_HOUR_CST and last_run_date != n.date():
+        due = n.hour == RUN_HOUR_CST and last_run_date != n.date()
+        retrying = failures > 0 and last_run_date != n.date() \
+            and time.time() >= next_retry_at
+        if due or retrying:
             try:
                 run_once()
+                last_run_date = n.date()
+                failures = 0
             except Exception as e:
-                log("run_failed", error=str(e)[:300])
-            last_run_date = n.date()
+                failures += 1
+                delay = loop_retry_delay(failures - 1)
+                next_retry_at = time.time() + delay
+                log("run_failed", error=str(e)[:300],
+                    failures=failures, retry_in_s=delay)
+                if failures >= 4:
+                    # Give up for today rather than hammering a broken night;
+                    # tomorrow's round (and the pending queue) recovers it.
+                    last_run_date = n.date()
+                    failures = 0
         time.sleep(60)
 
 
@@ -848,6 +1134,7 @@ def main():
     r.add_argument("--dry-run", action="store_true", help="no model call, no issue")
     r.add_argument("--no-issue", action="store_true", help="brief only, no issue")
     sub.add_parser("loop")
+    sub.add_parser("reflect", help="review owner feedback, recalibrate scoring")
     sub.add_parser("demo", help="write labelled demo state for screenshots/video")
     s = sub.add_parser("serve")
     s.add_argument("--port", type=int, default=8080)
@@ -856,6 +1143,8 @@ def main():
         run_once(dry_run=args.dry_run, no_issue=args.no_issue)
     elif args.cmd == "demo":
         run_demo()
+    elif args.cmd == "reflect":
+        print(json.dumps(reflect(), ensure_ascii=False, indent=1))
     elif args.cmd == "loop":
         loop()
     elif args.cmd == "serve":

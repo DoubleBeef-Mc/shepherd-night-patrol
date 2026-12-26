@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Night-patrol dashboard server: static page + /api/state + manual patrol.
+"""Night-patrol dashboard server: static page + /api/state + manual patrol
++ owner feedback (the agent's reflection loop).
 POST /api/patrol triggers one patrol round in a background thread.
 Safety: concurrent runs are rejected, a cooldown prevents spam, and the
 manual run never opens a GitHub issue. Set PATROL_TOKEN to require an
-X-Patrol-Token header on the trigger endpoint."""
-import json, os, threading, time
+X-Patrol-Token header on the trigger endpoint.
+POST /api/feedback records one Useful / Not useful verdict per find;
+fields are validated and clipped in agent.record_feedback, and repeat
+votes from the same client for the same find are rejected."""
+import hashlib, json, os, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,17 +19,23 @@ COOLDOWN_S = int(os.environ.get("PATROL_COOLDOWN_S", "300"))
 _lock = threading.Lock()
 _last_trigger = 0.0
 _running = False
+_last_error = None
+_last_finished = None
+_voted = set()  # (client hash, fingerprint) — one verdict per client per find
 
 
 def _run_patrol():
-    global _running
+    global _running, _last_error, _last_finished
     try:
         import agent
         agent.run_once(no_issue=True)
+        _last_error = None
     except Exception as e:  # keep dashboard alive on patrol failure
+        _last_error = str(e)[:300]
         print(f"manual patrol failed: {e}", flush=True)
     finally:
         _running = False
+        _last_finished = time.time()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -54,9 +64,14 @@ class Handler(BaseHTTPRequestHandler):
             body = STATE.read_bytes() if STATE.exists() else \
                 b'{"stats":{},"candidates":[],"deadlines":[],"employees":[],"history":[],"alerts":[]}'
             self._send(200, body)
+        elif self.path == "/api/reflection":
+            import agent
+            self._send(200, agent.reflect())
         elif self.path == "/api/patrol/status":
             self._send(200, {"running": _running,
                              "cooldown_s": COOLDOWN_S,
+                             "last_error": _last_error,
+                             "last_finished": _last_finished,
                              "seconds_since_trigger": round(time.time() - _last_trigger) if _last_trigger else None})
         elif self.path == "/healthz":
             self._send(200, b"ok", "text/plain")
@@ -65,6 +80,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global _last_trigger, _running
+        if self.path == "/api/feedback":
+            return self._feedback()
         if self.path != "/api/patrol":
             return self._send(404, {"error": "not found"})
         token = os.environ.get("PATROL_TOKEN", "")
@@ -81,6 +98,40 @@ class Handler(BaseHTTPRequestHandler):
             _running = True
         threading.Thread(target=_run_patrol, daemon=True).start()
         self._send(202, {"status": "patrol started", "opens_issue": False})
+
+    def _feedback(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 8192:
+            return self._send(413, {"error": "body too large"})
+        try:
+            entry = json.loads(self.rfile.read(length))
+            if not isinstance(entry, dict):
+                raise ValueError("object expected")
+        except Exception:
+            return self._send(400, {"error": "invalid json"})
+        fp = str(entry.get("fp") or entry.get("url") or entry.get("title") or "")[:200]
+        if not fp:
+            return self._send(400, {"error": "fp required"})
+        client = hashlib.sha256(
+            (self.client_address[0] if self.client_address else "").encode()
+        ).hexdigest()[:16]
+        with _lock:
+            if (client, fp) in _voted:
+                return self._send(409, {"error": "already voted on this find"})
+            _voted.add((client, fp))
+        try:
+            import agent
+            agent.record_feedback(entry)
+            reflection = agent.reflect()
+        except ValueError as e:
+            with _lock:
+                _voted.discard((client, fp))
+            return self._send(400, {"error": str(e)})
+        except Exception as e:
+            with _lock:
+                _voted.discard((client, fp))
+            return self._send(500, {"error": str(e)[:200]})
+        self._send(200, {"status": "recorded", "reflection": reflection})
 
 
 def serve(port=8080):

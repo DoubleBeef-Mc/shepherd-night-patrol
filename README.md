@@ -78,8 +78,26 @@ respected. Demo screenshots: `docs/dashboard-demo.png`,
   the dashboard charts candidates per run.
 - **Crew workload** — runs and items handled per crew member, this run
   and cumulative.
-- **Search & filter** — finds are searchable by text, layer and score;
-  each card shows signal chips, cluster evidence and six-dimension bars.
+- **Search, sort & save** — finds are searchable by text, layer and score
+  (press `/` to jump to search, `Esc` to clear), sortable by score /
+  newest / most discussed, and saveable to a Saved Finds list kept on the
+  device. Every card expands to Details (why this score, stated amounts,
+  threshold flags, same-story reports, next step), copies its link, and
+  takes a Useful / Not useful verdict.
+- **Self-reflection** — verdicts feed `reflect()`: per-source and per-layer
+  score corrections (need ≥2 verdicts, hard-bounded ±2, combined cap ±3)
+  recalibrate Gold Sieve next patrol, and the dashboard's "What the Agent
+  Learned" panel plus the brief report exactly what changed and why.
+  Corrections can rank real finds but can never lift a weak or generic
+  lead over the 19-point cap. `python3 agent.py reflect` prints the review.
+- **Failure retry, nothing lost** — source fetches, model calls and issue
+  posting retry transient failures only (timeout / 429 / 5xx, exponential
+  backoff with jitter, `Retry-After` honoured; 403/404 are answers, never
+  retried). A model outage degrades to a pre-screened brief that says so.
+  Issue posting is idempotent (exact-title check before every attempt),
+  and a brief that still fails is queued in `data/pending-issue.json` and
+  posted before the next round's work. The resident loop retries a failed
+  night with 5m→1h backoff, then recovers tomorrow.
 - **Demo mode** — `python3 agent.py demo` or `/?demo=1` loads clearly
   labelled sample state for screenshots/video, with no network, model
   call or issue. It never masquerades as a real patrol.
@@ -91,7 +109,7 @@ respected. Demo screenshots: `docs/dashboard-demo.png`,
 
 ```
 agent.py          patrol / pre-screen / verify / brief / open issue / resident loop (stdlib only, no deps)
-server.py         dashboard server (static page + /api/state)
+server.py         dashboard server (static page + /api/state + /api/feedback)
 web/index.html    dashboard (dark neon cyan & gold)
 run.sh            one-command Sprite start: first patrol + loop + serve
 tests/            unit tests (scoring / dedupe / countdown / no-secrets check)
@@ -146,6 +164,8 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `BRIEF_REPO` | `DoubleBeef-Mc/cyber-shepherd` | repo the brief issue goes to |
 | `RUN_HOUR_CST` | `9` | daily patrol hour (Beijing time) |
 | `PORT` | `8080` | dashboard port |
+| `FETCH_RETRIES` / `LLM_RETRIES` | `2` | extra attempts on transient failures |
+| `PATROL_TOKEN` | unset | if set, manual patrol trigger needs the header |
 
 The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;
 the agent only counts down.
@@ -171,3 +191,8 @@ the agent only counts down.
   terminal inside the Sprite.
 - Expanded dry-run (2026-12-26): 72 sources, 70 up (xAI pair 403),
   111 reports clustered into 107 stories, 6 scored 20+.
+- UX + reflection round (2026-12-26): save/details/sort/feedback on the
+  dashboard, verdict-driven score recalibration, bounded retries with a
+  pending-issue queue. Unit tests 25/25; serve smoke (demo, feedback,
+  duplicate-vote 409, patrol status) and a real dry-run (72 sources,
+  70 up, 123 stories, 4 scored 20+) pass.

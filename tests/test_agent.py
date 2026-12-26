@@ -117,3 +117,135 @@ def test_demo_state_is_labelled():
 def test_source_count_expanded_official_first():
     official = [s for s in agent.SOURCES if s[1] == "Official"]
     assert len(agent.SOURCES) >= 70 and len(official) >= 60
+
+
+# ---- failure retry / reflection (2026-12-26 UX round) ----
+import io, json as _json, urllib.error
+
+
+class _Resp:
+    def __init__(self, status=200, body=b"ok"):
+        self.status, self._body, self.headers = status, body, {}
+    def read(self, n=-1):
+        return self._body
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+
+
+def _http_error(code):
+    return urllib.error.HTTPError("https://x.example", code, "err", {}, io.BytesIO(b""))
+
+
+def test_fetch_retries_transient_then_succeeds(monkeypatch):
+    calls = {"n": 0}
+    def fake(req, timeout=15):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise _http_error(503)
+        return _Resp(200, b"hello")
+    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    status, body, ms, attempts = agent.fetch("https://x.example", sleep=lambda s: None)
+    assert status == 200 and body == b"hello" and attempts == 3
+
+
+def test_fetch_never_retries_403(monkeypatch):
+    calls = {"n": 0}
+    def fake(req, timeout=15):
+        calls["n"] += 1
+        raise _http_error(403)
+    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    status, body, ms, attempts = agent.fetch("https://x.example", sleep=lambda s: None)
+    assert status == 403 and attempts == 1 and calls["n"] == 1
+
+
+def test_llm_retries_429(monkeypatch):
+    calls = {"n": 0}
+    payload = _json.dumps({"choices": [{"message": {"content": "收到"}}]}).encode()
+    def fake(req, timeout=120):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise _http_error(429)
+        return _Resp(200, payload)
+    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(agent, "log", lambda *a, **k: None)
+    assert agent.llm([{"role": "user", "content": "hi"}], sleep=lambda s: None) == "收到"
+    assert calls["n"] == 2
+
+
+def test_verify_degrades_when_model_down(monkeypatch):
+    def boom(messages, max_tokens=4000):
+        raise RuntimeError("gateway down")
+    monkeypatch.setattr(agent, "llm", boom)
+    monkeypatch.setattr(agent, "log", lambda *a, **k: None)
+    cand = {"title": "Free credits launch", "url": "https://x.example",
+            "source": "S", "layer": "Official", "total": 24.0,
+            "signals": agent.enrich_signals({"title": "Free credits"}),
+            "cluster_size": 1, "cluster_sources": ["S"]}
+    text, top, error = agent.verify_and_brief([cand])
+    assert text is None and len(top) == 1 and "gateway down" in error
+    brief = agent.build_brief([cand], [{"source": "S", "ok": True, "layer": "Official"}],
+                              None, top, verified_error=error)
+    assert "Verifier unavailable" in brief
+
+
+def test_reflection_learns_bounded_adjustments():
+    fb = ([{"vote": "useful", "source": "Good Blog", "layer": "Official"}] * 3
+          + [{"vote": "not_useful", "source": "Hype Feed", "layer": "Community"}] * 2
+          + [{"vote": "useful", "source": "One Off", "layer": "Curated"}])
+    r = agent.reflect(feedback=fb, save=False)
+    assert r["adjustments"]["sources"]["Good Blog"] == 2.0
+    assert r["adjustments"]["sources"]["Hype Feed"] == -2.0
+    assert "One Off" not in r["adjustments"]["sources"]  # needs >=2 verdicts
+    assert r["feedback"]["precision"] == 0.67
+    assert any("Good Blog" in n for n in r["notes"])
+
+
+def test_adjustment_ranks_but_never_invents_a_find():
+    adj = {"sources": {"Good Blog": 2.0}, "layers": {"Official": 2.0}}
+    strong = agent.score({"title": "Free tier credits launch, no credit card"},
+                         "Official", source="Good Blog", adjustments=adj)
+    plain = agent.score({"title": "Free tier credits launch, no credit card"},
+                        "Official", source="Good Blog")
+    assert strong["total"] > plain["total"] and strong["adjustment"] == 3.0  # capped
+    weak = agent.score({"title": "A free webinar about design systems and tools"},
+                       "Official", source="Good Blog", adjustments=adj)
+    assert weak is None or weak["total"] <= 19  # weak signal stays capped
+
+
+def test_feedback_validation_and_pending_queue(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "FEEDBACK_FILE", tmp_path / "feedback.jsonl")
+    monkeypatch.setattr(agent, "PENDING_ISSUE_FILE", tmp_path / "pending.json")
+    monkeypatch.setattr(agent, "DATA", tmp_path)
+    row = agent.record_feedback({"vote": "useful", "fp": "abc", "title": "x" * 500,
+                                 "source": "S", "layer": "Official", "total": 22})
+    assert len(row["title"]) == 220
+    try:
+        agent.record_feedback({"vote": "meh"})
+        raise AssertionError("bad vote accepted")
+    except ValueError:
+        pass
+    agent.save_pending_issue("Brief 2026-12-26", "body", "boom")
+    assert agent.load_pending_issue()["title"] == "Brief 2026-12-26"
+    agent.clear_pending_issue()
+    assert agent.load_pending_issue() is None
+
+
+def test_open_issue_dedupes_existing(monkeypatch):
+    posts = {"n": 0}
+    def fake(req, timeout=60):
+        if req.get_method() == "GET":
+            return _Resp(200, _json.dumps(
+                [{"title": "Brief X", "html_url": "https://github.com/o/r/issues/9"}]).encode())
+        posts["n"] += 1
+        return _Resp(201, b"{}")
+    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    issue = agent.open_issue("Brief X", "body", sleep=lambda s: None)
+    assert issue["html_url"].endswith("/issues/9") and posts["n"] == 0
+
+
+def test_loop_retry_delay_backoff():
+    assert agent.loop_retry_delay(0) == 300
+    assert agent.loop_retry_delay(1) == 600
+    assert agent.loop_retry_delay(99) == 3600
