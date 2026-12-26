@@ -7,7 +7,10 @@ manual run never opens a GitHub issue. Set PATROL_TOKEN to require an
 X-Patrol-Token header on the trigger endpoint.
 POST /api/feedback records one Useful / Not useful verdict per find;
 fields are validated and clipped in agent.record_feedback, and repeat
-votes from the same client for the same find are rejected."""
+votes from the same client for the same find are rejected.
+POST /api/ask answers questions from patrol state only (Ask Shepherd),
+rate-limited per client and globally so the public box cannot burn the
+model quota. GET /api/patrol/status carries live stage/events progress."""
 import hashlib, json, os, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +25,10 @@ _running = False
 _last_error = None
 _last_finished = None
 _voted = set()  # (client hash, fingerprint) — one verdict per client per find
+ASK_COOLDOWN_S = int(os.environ.get("ASK_COOLDOWN_S", "10"))
+ASK_GLOBAL_PER_MIN = int(os.environ.get("ASK_GLOBAL_PER_MIN", "20"))
+_ask_last = {}   # client hash -> last ask time
+_ask_window = []  # global ask timestamps (60s sliding window)
 
 
 def _run_patrol():
@@ -33,6 +40,12 @@ def _run_patrol():
     except Exception as e:  # keep dashboard alive on patrol failure
         _last_error = str(e)[:300]
         print(f"manual patrol failed: {e}", flush=True)
+        try:
+            import agent
+            agent.progress_event("brief", f"Patrol hit a snag: {_last_error}")
+            agent.progress_finish("error")
+        except Exception:
+            pass
     finally:
         _running = False
         _last_finished = time.time()
@@ -68,20 +81,78 @@ class Handler(BaseHTTPRequestHandler):
             import agent
             self._send(200, agent.reflect())
         elif self.path == "/api/patrol/status":
+            try:
+                import agent
+                progress = agent.get_progress()
+            except Exception:
+                progress = {}
             self._send(200, {"running": _running,
                              "cooldown_s": COOLDOWN_S,
                              "last_error": _last_error,
                              "last_finished": _last_finished,
-                             "seconds_since_trigger": round(time.time() - _last_trigger) if _last_trigger else None})
+                             "seconds_since_trigger": round(time.time() - _last_trigger) if _last_trigger else None,
+                             "stage": progress.get("stage", "idle"),
+                             "crew": progress.get("crew"),
+                             "sources_done": progress.get("sources_done", 0),
+                             "sources_total": progress.get("sources_total", 0),
+                             "events": progress.get("events", [])})
         elif self.path == "/healthz":
             self._send(200, b"ok", "text/plain")
         else:
             self._send(404, {"error": "not found"})
 
+    def _client_hash(self):
+        return hashlib.sha256(
+            (self.client_address[0] if self.client_address else "").encode()
+        ).hexdigest()[:16]
+
+    def _ask(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 4096:
+            return self._send(413, {"error": "body too large"})
+        try:
+            entry = json.loads(self.rfile.read(length))
+            question = str(entry.get("question") or "").strip()
+        except Exception:
+            return self._send(400, {"error": "invalid json"})
+        if not question:
+            return self._send(400, {"error": "question required"})
+        if len(question) > 500:
+            return self._send(413, {"error": "question too long (500 chars max)"})
+        now = time.time()
+        client = self._client_hash()
+        with _lock:
+            wait = ASK_COOLDOWN_S - (now - _ask_last.get(client, 0))
+            if wait > 0:
+                return self._send(429, {"error": "ask cooldown",
+                                        "retry_in_s": round(wait) + 1})
+            _ask_window[:] = [t for t in _ask_window if now - t < 60]
+            if len(_ask_window) >= ASK_GLOBAL_PER_MIN:
+                return self._send(429, {"error": "ask rate limit",
+                                        "retry_in_s": 60})
+            _ask_last[client] = now
+            _ask_window.append(now)
+        import agent
+        if entry.get("demo"):
+            state = agent.demo_state()
+        elif STATE.exists():
+            try:
+                state = json.loads(STATE.read_text(encoding="utf-8"))
+            except Exception:
+                state = {}
+        else:
+            state = {}
+        # Model first inside ask_shepherd; local rules if the brain is down.
+        # The question is untrusted input — the prompt says so explicitly.
+        result = agent.ask_shepherd(question, state)
+        self._send(200, result)
+
     def do_POST(self):
         global _last_trigger, _running
         if self.path == "/api/feedback":
             return self._feedback()
+        if self.path == "/api/ask":
+            return self._ask()
         if self.path != "/api/patrol":
             return self._send(404, {"error": "not found"})
         token = os.environ.get("PATROL_TOKEN", "")
@@ -140,4 +211,4 @@ def serve(port=8080):
 
 
 if __name__ == "__main__":
-    serve()
+    serve(int(os.environ.get("PORT", "8080")))

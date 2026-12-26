@@ -270,8 +270,70 @@ footer .tagline{font-family:var(--serif);font-style:italic;color:var(--muted);fo
   transition:opacity .25s,transform .25s;box-shadow:0 14px 40px rgba(0,0,0,.5);
   max-width:min(92vw,560px);text-align:center}
 .toast.show{opacity:1;transform:translate(-50%,0)}
+/* patrol theatre: live stage lighting + log stream */
+.member{transition:border-color .3s,box-shadow .3s,opacity .3s}
+.member.active{border-color:rgba(242,193,78,.85);
+  box-shadow:0 0 0 1px rgba(242,193,78,.5),0 0 26px rgba(242,193,78,.22)}
+.member.active .role{color:var(--gold)}
+.member.dim{opacity:.55}
+.step.active{background:rgba(242,193,78,.07)}
+.step.active h3{color:var(--gold-soft)}
+.patrol-log{display:none;margin-top:18px}
+.patrol-log.show{display:block}
+.log-stream{font-family:var(--mono);font-size:13px;color:var(--muted);
+  max-height:190px;overflow-y:auto;display:grid;gap:3px;padding-right:6px}
+.log-stream .ev b{color:var(--cyan);font-weight:600}
+.log-stream .ev:last-child{color:var(--text)}
+.log-progress{height:6px;background:#132a47;border-radius:3px;overflow:hidden;margin-bottom:12px}
+.log-progress i{display:block;height:100%;width:0;border-radius:3px;
+  background:linear-gradient(90deg,var(--cyan-deep),var(--cyan),var(--gold));
+  transition:width .5s ease}
+/* ask shepherd */
+.ask-form{display:flex;gap:9px;flex-wrap:wrap}
+.ask-form input{flex:1;min-width:200px;background:#071426;color:var(--text);
+  border:1px solid var(--line);border-radius:999px;padding:11px 18px;
+  min-height:46px;font-size:15px;font-family:inherit}
+.ask-form input::placeholder{color:var(--faint)}
+.ask-chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px}
+.ask-chips button{background:rgba(14,116,144,.16);color:var(--cyan);
+  border:1px solid rgba(45,212,238,.4);box-shadow:none;padding:7px 14px;
+  font-size:13px;font-weight:600;min-height:38px}
+.ask-chips button:hover{transform:none;box-shadow:0 0 14px rgba(45,212,238,.25)}
+.ask-answer{display:none;margin-top:14px;border:1px solid var(--line-soft);
+  border-radius:12px;padding:14px 16px;background:rgba(5,11,22,.45);
+  color:var(--muted);font-size:14.5px;white-space:pre-wrap}
+.ask-answer.show{display:block}
+.ask-answer .meta{display:block;margin-top:10px;color:var(--faint);
+  font-size:12px;font-family:var(--mono)}
+/* verification on cards */
+.verify-badge{display:inline-block;border-radius:999px;padding:2px 10px;
+  font-size:11.5px;margin:6px 5px 0 0;border:1px solid}
+.verify-badge.ok{color:#a7f3d0;border-color:rgba(52,211,153,.55);background:rgba(52,211,153,.08)}
+.verify-badge.low{color:var(--gold-soft);border-color:rgba(242,193,78,.55);background:rgba(242,193,78,.07)}
+.cand .orig{color:var(--faint);font-size:13px;margin-top:2px}
+.detail blockquote{border-left:3px solid rgba(242,193,78,.6);margin:8px 0 0;
+  padding:4px 0 4px 12px;color:var(--gold-soft);font-style:italic}
+/* clickable map dots + tooltip */
+button.dot{border:0;padding:0;min-height:0;cursor:pointer}
+button.dot:hover,button.dot:focus-visible{transform:translate(-50%,-50%) scale(1.5)}
+.dot.unlit{opacity:.18;box-shadow:none}
+.map-tip{position:absolute;z-index:5;left:20px;bottom:58px;max-width:min(420px,86%);
+  display:none;border:1px solid rgba(45,212,238,.55);border-radius:14px;
+  background:rgba(5,11,22,.92);padding:13px 16px;font-size:14px;color:var(--muted);
+  box-shadow:0 16px 40px rgba(0,0,0,.55)}
+.map-tip.show{display:block}
+.map-tip b{color:var(--text);display:block;margin-bottom:3px}
+.map-tip .close{float:right;background:none;border:0;color:var(--muted);
+  box-shadow:none;padding:2px 8px;min-height:0;font-size:16px}
+/* merged deadline rows */
+.dl .level{font-size:11px;letter-spacing:1px;font-weight:700;border-radius:999px;
+  padding:2px 9px;margin-left:8px;vertical-align:2px}
+.dl .level.urgent,.dl .level.overdue{color:#fecdd3;border:1px solid rgba(251,113,133,.65)}
+.dl .level.warning{color:var(--gold-soft);border:1px solid rgba(242,193,78,.55)}
+.col-stack{display:grid;gap:18px;align-content:start;min-width:0}
 @media(prefers-reduced-motion:reduce){.toast{transition:none}
   .route path,.dot.red,.status i,.lantern{animation:none}
+  .member,.log-progress i{transition:none}
   html{scroll-behavior:auto} button{transition:none}}
 </style>
 </head>
@@ -417,69 +479,92 @@ footer .tagline{font-family:var(--serif);font-style:italic;color:var(--muted);fo
       <span class="g"><i></i>New finds</span>
       <span class="r"><i></i>Expiring soon</span>
       <span class="c"><i></i>Verified sources</span>
+      <span class="muted">tap a dot</span>
     </div>
+    <div class="map-tip" id="map-tip" role="status"></div>
   </div>
 </section>
 
 <section class="story" aria-label="How the night patrol works">
-  <div class="step"><div class="no">01</div>
+  <div class="step" data-stage="patrol"><div class="no">01</div>
     <h3>Patrol</h3><div class="who">Night Owl</div>
     <p>Sweeps 72 sources in parallel — official announcements first, curated picks for blind spots.</p></div>
-  <div class="step"><div class="no">02</div>
+  <div class="step" data-stage="prescreen"><div class="no">02</div>
     <h3>Pre-screen</h3><div class="who">Gold Sieve</div>
     <p>Six-dimension scoring. Only 20+ points move on; hype without evidence caps out below the bar.</p></div>
-  <div class="step"><div class="no">03</div>
+  <div class="step" data-stage="verify"><div class="no">03</div>
     <h3>Verify</h3><div class="who">Verifier</div>
     <p>Checks quota, thresholds, card traps and deadlines lead by lead. Unsure means it says so.</p></div>
-  <div class="step"><div class="no">04</div>
+  <div class="step" data-stage="brief"><div class="no">04</div>
     <h3>Brief</h3><div class="who">Morning Brief</div>
     <p>Opens a GitHub issue with finds, countdowns and source health. Nothing new? It says that too.</p></div>
 </section>
 
-<div class="grid">
-  <section class="panel">
-    <h2>Today's New Finds <span class="count" id="finds-count"></span></h2>
-    <div class="toolbar">
-      <input id="q" type="search" placeholder="Search finds, sources, signals…  ( / )" aria-label="Search finds">
-      <select id="layer" aria-label="Filter by layer">
-        <option value="">All layers</option><option>Official</option>
-        <option>Curated</option><option>Aggregator</option><option>Community</option>
-      </select>
-      <select id="minscore" aria-label="Minimum score">
-        <option value="14">14+ pts</option><option value="20">20+ pts</option>
-        <option value="0">All scores</option>
-      </select>
-      <select id="sort" aria-label="Sort finds">
-        <option value="score">Top score</option>
-        <option value="newest">Newest first</option>
-        <option value="engagement">Most discussed</option>
-      </select>
-      <button id="saved-only" class="toggle" type="button" aria-pressed="false">Saved only <span id="saved-count"></span></button>
-    </div>
-    <div id="cands"><div class="empty">Patrolling…</div></div>
-  </section>
+<section class="panel patrol-log" id="patrol-log" aria-live="polite">
+  <h2>Patrol In Progress <span class="count" id="log-stage"></span></h2>
+  <div class="log-progress"><i id="log-bar"></i></div>
+  <div class="log-stream" id="log-stream"></div>
+</section>
 
-  <div style="display:grid;gap:18px;align-content:start;min-width:0">
+<div class="grid">
+  <div class="col-stack">
+    <section class="panel">
+      <h2>Today's New Finds <span class="count" id="finds-count"></span></h2>
+      <div class="toolbar">
+        <input id="q" type="search" placeholder="Search finds, sources, signals…  ( / )" aria-label="Search finds">
+        <select id="layer" aria-label="Filter by layer">
+          <option value="">All layers</option><option>Official</option>
+          <option>Curated</option><option>Aggregator</option><option>Community</option>
+        </select>
+        <select id="minscore" aria-label="Minimum score">
+          <option value="14">14+ pts</option><option value="20">20+ pts</option>
+          <option value="0">All scores</option>
+        </select>
+        <select id="sort" aria-label="Sort finds">
+          <option value="score">Top score</option>
+          <option value="newest">Newest first</option>
+          <option value="engagement">Most discussed</option>
+        </select>
+        <button id="saved-only" class="toggle" type="button" aria-pressed="false">Saved only <span id="saved-count"></span></button>
+      </div>
+      <div id="cands"><div class="empty">Patrolling…</div></div>
+    </section>
+    <section class="panel">
+      <h2>Saved Finds <span class="count" id="saved-panel-count"></span></h2>
+      <div id="saved-list"><div class="empty">Nothing saved yet — tap Save on a find, or comment save on the brief issue.</div></div>
+    </section>
+    <section class="panel">
+      <h2>What the Agent Learned <span class="count" id="learn-summary"></span></h2>
+      <div id="learned"><div class="empty">Mark finds Useful / Not useful and Gold Sieve recalibrates its scoring.</div></div>
+    </section>
+  </div>
+
+  <div class="col-stack">
     <section class="panel">
       <h2>Night Crew</h2>
       <div class="crew" id="emps"></div>
     </section>
     <section class="panel">
-      <h2>Deadline Alerts</h2>
-      <div id="alerts"></div>
-      <h2 style="margin-top:20px">Deadline Countdown</h2>
+      <h2>Deadline Watch <span class="count" id="dl-count"></span></h2>
       <div id="dls"></div>
     </section>
+    <section class="panel">
+      <h2>Ask Shepherd</h2>
+      <div class="ask-form">
+        <input id="ask-q" type="text" maxlength="500"
+          placeholder="Ask about finds, deadlines, source health…"
+          aria-label="Ask Shepherd a question">
+        <button id="ask-btn" type="button">Ask</button>
+      </div>
+      <div class="ask-chips">
+        <button type="button" data-ask="What expires soonest?">What expires soonest?</button>
+        <button type="button" data-ask="What are tonight's best finds?">Tonight's best finds</button>
+        <button type="button" data-ask="How is source health?">Source health</button>
+        <button type="button" data-ask="What have you learned from my feedback?">What you learned</button>
+      </div>
+      <div class="ask-answer" id="ask-answer" aria-live="polite"></div>
+    </section>
   </div>
-
-  <section class="panel">
-    <h2>Saved Finds <span class="count" id="saved-panel-count"></span></h2>
-    <div id="saved-list"><div class="empty">Nothing saved yet — tap Save on a find and it stays here on this device.</div></div>
-  </section>
-  <section class="panel">
-    <h2>What the Agent Learned <span class="count" id="learn-summary"></span></h2>
-    <div id="learned"><div class="empty">Mark finds Useful / Not useful and Gold Sieve recalibrates its scoring.</div></div>
-  </section>
 
   <section class="panel wide">
     <h2>Source Health <span class="count" id="health-summary"></span></h2>
@@ -551,38 +636,49 @@ async function load(){
   // Map dots: verified sources=cyan, new finds=gold, expiring=red.
   // Positions follow the patrol route so the scene reads as a route, not confetti.
   const map=$("map");map.querySelectorAll(".dot").forEach(d=>d.remove());
-  const put=(cls,x,y,title)=>{if(x>40&&x<62&&y>38)y=34;const d=document.createElement("div");
+  let dotIdx=0;
+  const put=(cls,x,y,title,detail,url)=>{if(x>40&&x<62&&y>38)y=34;
+    const d=document.createElement("button");d.type="button";
     d.className="dot "+cls;d.style.left=x+"%";d.style.top=y+"%";
-    if(title)d.title=title;map.appendChild(d)};
+    d.dataset.idx=dotIdx++;d.setAttribute("aria-label",title||"patrol point");
+    d.addEventListener("click",()=>showMapTip(title,detail,url));
+    map.appendChild(d)};
   const route=t=>{ // quadratic-ish sweep matching the drawn route
     const x=7+84*t, y=82-62*Math.pow(t,1.35)+7*Math.sin(t*9);
     return [x,Math.max(14,Math.min(86,y))]};
   (s.health||[]).filter(h=>h.ok).slice(0,20).forEach((h,i,arr)=>{
     const [x,y]=route(arr.length>1?i/(arr.length-1):.5);
-    put("cyan",x+((i*29)%13)-6,y+((i*23)%15)-7,h.source)});
+    put("cyan",x+((i*29)%13)-6,y+((i*23)%15)-7,h.source,
+        `Verified source · ${h.layer} layer · up, ${h.ms} ms last patrol`)});
   (s.candidates||[]).filter(c=>c.total>=20).slice(0,10).forEach((c,i,arr)=>{
     const [x,y]=route(.15+.75*(arr.length>1?i/(arr.length-1):.5));
-    put("gold",x,y-6,c.title)});
+    const v=c.verification||{};
+    put("gold",x,y-6,v.summary_en||c.title,
+        `${c.total} pts · ${c.layer} · ${c.source}`+
+        (v.confidence?` · confidence ${v.confidence}`:""),c.url)});
   (s.deadlines||[]).filter(d=>d.days_left>=0&&d.days_left<=7).slice(0,8).forEach((d,i)=>{
-    put("red",16+i*10,88-(i%3)*4,`${d.title} — ${d.days_left} days left`)});
+    put("red",16+i*10,88-(i%3)*4,d.title,
+        `Expiring soon · ${d.days_left} day(s) left · ${d.deadline}`,d.url)});
   $("emps").innerHTML=(s.employees||[]).map(e=>`
-    <article class="member"><div class="head">
+    <article class="member" data-crew="${esc(e.id)}"><div class="head">
       <div class="avatar">${CREW_ICONS[e.role]||CREW_ICONS.Brief}</div>
       <div><span class="role">${esc(e.role)}</span><b>${esc(e.name)}</b></div></div>
       <p>${esc(e.job)}</p>
       ${e.workload?`<div class="work">${e.workload.runs} runs · ${e.workload.handled_this_run} handled tonight · ${e.workload.handled_total} total</div>`:""}
       <div>${(e.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>
     </article>`).join("")||'<div class="empty">Crew standing by.</div>';
-  $("dls").innerHTML=(s.deadlines||[]).filter(d=>d.days_left>=-1).slice(0,8).map(d=>`
-    <div class="dl"><div class="row"><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>
+  const alertBy={};(s.alerts||[]).forEach(a=>alertBy[a.title]=a.level);
+  const dlRows=(s.deadlines||[]).filter(d=>d.days_left>=-1).slice(0,10);
+  $("dl-count").textContent=dlRows.length?`${dlRows.filter(d=>d.days_left<=7).length} within 7 days`:"";
+  $("dls").innerHTML=dlRows.map(d=>{
+    const level=alertBy[d.title];
+    return `<div class="dl"><div class="row"><span><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>${
+      level?`<span class="level ${esc(level)}">${esc(level.toUpperCase())}</span>`:""}</span>
     <span class="days ${d.days_left<=3?"urgent":""}">${d.days_left<0?"expired":d.days_left+"d left"}</span></div>
-    <div class="bar"><i style="width:${Math.max(4,Math.min(100,100-d.days_left*7))}%"></i></div></div>`
+    <div class="bar"><i style="width:${Math.max(4,Math.min(100,100-d.days_left*7))}%"></i></div></div>`}
   ).join("")||'<div class="empty">No deadlines on watch.</div>';
   renderCands();renderSaved();renderLearned(s.reflection);
   if((s.errors||[]).length)toast("Heads up: "+s.errors[0]);
-  $("alerts").innerHTML=(s.alerts||[]).length?(s.alerts||[]).map(a=>
-    `<div class="alert ${esc(a.level)}"><b>${esc(a.level.toUpperCase())}</b><span>${esc(a.message)}</span></div>`).join("")
-    :'<div class="empty">No deadline alerts tonight.</div>';
   const sh=s.source_health||{};
   $("health-summary").textContent=sh.uptime_pct!=null?
     `uptime ${sh.uptime_pct}% · avg ${sh.avg_ms} ms · `+
@@ -599,18 +695,107 @@ async function load(){
      <small>${esc((r.date||"").slice(5))}</small></div>`).join("")
     :'<div class="empty">History builds up after each patrol.</div>';
 }
+/* ---- patrol theatre: poll stage/events, light crew + map, stream log ---- */
+const STAGE_LABEL={commands:"Checking owner commands",patrol:"Night Owl patrolling",
+  prescreen:"Gold Sieve pre-screening",verify:"Verifier checking official pages",
+  brief:"Morning Brief compiling",done:"Patrol complete",error:"Patrol hit a snag",
+  idle:"On patrol"};
+let patrolTimer=null;
+function setStage(stage,crew){
+  document.querySelectorAll(".step").forEach(el=>
+    el.classList.toggle("active",el.dataset.stage===stage));
+  document.querySelectorAll(".member").forEach(el=>{
+    el.classList.toggle("active",!!crew&&el.dataset.crew===crew);
+    el.classList.toggle("dim",!!crew&&el.dataset.crew!==crew)});
+  $("status").textContent=STAGE_LABEL[stage]||"On patrol";
+  $("log-stage").textContent=STAGE_LABEL[stage]||"";
+}
+function clearStage(){
+  document.querySelectorAll(".step.active,.member.active,.member.dim")
+    .forEach(el=>el.classList.remove("active","dim"));
+  document.querySelectorAll(".dot.unlit").forEach(d=>d.classList.remove("unlit"));
+  $("status").textContent="On patrol";
+}
+async function pollPatrol(){
+  let j;
+  try{j=await (await fetch("/api/patrol/status")).json()}catch(e){return}
+  const panel=$("patrol-log");
+  if(j.running||(j.events||[]).length){
+    panel.classList.add("show");
+    setStage(j.stage,j.crew);
+    const total=j.sources_total||72,done=j.sources_done||0;
+    $("log-bar").style.width=(total?Math.round(100*done/total):0)+"%";
+    $("map-live").textContent=j.running?`patrolling · ${done}/${total} sources`
+      :`${total} sources · nightly`;
+    // map dots light up as sources complete
+    const dots=[...document.querySelectorAll(".dot")];
+    const lit=total?Math.round(dots.length*done/total):dots.length;
+    dots.forEach((d,i)=>d.classList.toggle("unlit",j.running&&i>=lit));
+    const stream=$("log-stream");
+    stream.innerHTML=(j.events||[]).slice(-30).map(ev=>
+      `<div class="ev"><b>${esc(STAGE_LABEL[ev.stage]||ev.stage)}</b> · ${esc(ev.message)}</div>`).join("");
+    stream.scrollTop=stream.scrollHeight;
+  }
+  if(!j.running){
+    clearInterval(patrolTimer);patrolTimer=null;
+    const b=$("run-btn");b.disabled=false;b.textContent="Run patrol now";
+    clearStage();$("map-live").textContent="72 sources · nightly";
+    load();
+    setTimeout(()=>panel.classList.remove("show"),9000);
+  }
+}
 $("run-btn").addEventListener("click",async()=>{
   const b=$("run-btn");b.disabled=true;b.textContent="Patrolling…";
   $("status").textContent="Patrol running";
   try{
     const r=await fetch("/api/patrol",{method:"POST"});
     const j=await r.json().catch(()=>({}));
-    b.textContent=r.ok?"Patrol started":(j.error==="cooldown"?`Cooldown ${j.retry_in_s}s`:"Already running");
-    setTimeout(load,15000);
-  }catch(e){b.textContent="Trigger failed"}
-  setTimeout(()=>{b.disabled=false;b.textContent="Run patrol now";
-    $("status").textContent="On patrol"},4000);
+    if(r.ok||j.error==="patrol already running"){
+      b.textContent="Patrolling…";
+      if(!patrolTimer){pollPatrol();patrolTimer=setInterval(pollPatrol,1200)}
+    }else{
+      b.textContent=j.error==="cooldown"?`Cooldown ${j.retry_in_s}s`:"Already running";
+      setTimeout(()=>{b.disabled=false;b.textContent="Run patrol now";
+        $("status").textContent="On patrol"},4000);
+    }
+  }catch(e){b.textContent="Trigger failed";
+    setTimeout(()=>{b.disabled=false;b.textContent="Run patrol now"},3000)}
 });
+/* ---- map tooltip ---- */
+function showMapTip(title,detail,url){
+  const tip=$("map-tip");
+  tip.innerHTML=`<button type="button" class="close" aria-label="Close">×</button>`+
+    `<b>${esc(title||"Patrol point")}</b>${esc(detail||"")}`+
+    (url?`<div style="margin-top:6px"><a href="${esc(url)}" target="_blank" rel="noopener">Open official page</a></div>`:"");
+  tip.classList.add("show");
+  tip.querySelector(".close").addEventListener("click",()=>tip.classList.remove("show"));
+}
+/* ---- ask shepherd ---- */
+async function askShepherd(q){
+  q=(q||"").trim();if(!q)return;
+  const box=$("ask-answer"),btn=$("ask-btn");
+  box.classList.add("show");box.textContent="Shepherd is checking the patrol data…";
+  btn.disabled=true;
+  try{
+    const r=await fetch("/api/ask",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({question:q,demo:DEMO||!!(STATE&&STATE.demo)})});
+    const j=await r.json().catch(()=>({}));
+    if(r.ok){
+      box.innerHTML=esc(j.answer)+
+        `<span class="meta">answered by ${esc(j.source||"local rules")} · data updated ${esc(j.data_updated_at||"unknown")}${j.demo?" · demo data":""}</span>`;
+    }else if(r.status===429){
+      box.textContent=`Easy — one question at a time. Try again in ${j.retry_in_s||10}s.`;
+    }else box.textContent="Shepherd could not answer that just now.";
+  }catch(e){box.textContent="Shepherd is unreachable right now."}
+  btn.disabled=false;
+}
+$("ask-btn").addEventListener("click",()=>askShepherd($("ask-q").value));
+$("ask-q").addEventListener("keydown",e=>{
+  if(e.key==="Enter")askShepherd($("ask-q").value)});
+document.querySelectorAll("[data-ask]").forEach(b=>
+  b.addEventListener("click",()=>{$("ask-q").value=b.dataset.ask;
+    askShepherd(b.dataset.ask)}));
 function chips(c){
   const sig=c.signals||{};let out=[];
   (sig.amounts||[]).forEach(a=>out.push(`<span class="chip gold">${esc(a)}</span>`));
@@ -638,7 +823,18 @@ function detailHtml(c){
   if((c.cluster_urls||[]).length>1)rows.push(`<li><b>Same story, other reports:</b> `+
     c.cluster_urls.map(u=>`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(String(u).replace(/^https?:\/\//,"").slice(0,52))}</a>`).join(" · ")+`</li>`);
   rows.push(`<li><b>Next step:</b> open the official page, confirm quota / card / region / deadline, then claim. The agent never auto-claims.</li>`);
-  return `<div class="detail" hidden><b>Details</b><ul>${rows.join("")}</ul>${dims(c)}</div>`;
+  const v=c.verification;
+  let verify="";
+  if(v){
+    verify=`<div style="margin-top:10px"><b>${v.verified?"Verified against the official page":"Unverified — evidence quoted, judgement pending"}</b>`+
+      ` · confidence ${esc(v.confidence||"low")}`+
+      (v.quota?` · quota: ${esc(v.quota)}`:"")+
+      ` · deadline: ${esc(v.deadline||"not stated in evidence")}`+
+      ((v.pitfalls||[]).length?`<div>Pitfalls: ${esc(v.pitfalls.join("; "))}</div>`:"")+
+      (v.evidence||[]).slice(0,4).map(e=>`<blockquote>“${esc(e)}”</blockquote>`).join("")+
+      `</div>`;
+  }
+  return `<div class="detail" hidden><b>Details</b><ul>${rows.join("")}</ul>${verify}${dims(c)}</div>`;
 }
 function renderCands(){
   const s=STATE||{};const q=($("q").value||"").toLowerCase();
@@ -659,9 +855,10 @@ function renderCands(){
     return `
     <article class="cand" data-key="${esc(k)}">
       <div class="score-badge"><b>${c.total}</b><span>POINTS</span></div>
-      <div><a class="title" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String(c.title).slice(0,140))}</a>
+      <div><a class="title" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String((c.verification||{}).summary_en||c.title).slice(0,160))}</a>
+      ${(c.verification||{}).summary_en&&c.verification.summary_en!==c.title?`<div class="orig">${esc(String(c.title).slice(0,120))}</div>`:""}
       <div class="src">${esc(c.layer)} · ${esc((c.cluster_sources||[c.source]).join(", "))}</div>
-      <div>${chips(c)}</div>${dims(c)}
+      <div>${chips(c)}${c.verification?`<span class="verify-badge ${c.verification.verified?"ok":"low"}">${c.verification.verified?"verified":"unverified"} · ${esc(c.verification.confidence||"low")} confidence</span>`:""}</div>${dims(c)}
       <div class="actions">
         <button type="button" data-act="save" aria-pressed="${saved}">${saved?"Saved":"Save"}</button>
         <button type="button" data-act="detail" aria-expanded="false">Details</button>
@@ -676,13 +873,17 @@ function renderCands(){
       :"No finds match. Try a lower score or clear the search — the patrol itself found nothing to pad."}</div>`;
 }
 function renderSaved(){
-  const items=Object.values(SAVED);
-  $("saved-count").textContent=items.length?`(${items.length})`:"";
-  $("saved-panel-count").textContent=items.length?`${items.length} on this device`:"";
+  const ownerSaved=((STATE||{}).saved_finds||[]).filter(
+    x=>!Object.values(SAVED).some(y=>keyOf(y)===keyOf(x)));
+  const items=[...Object.values(SAVED),
+    ...ownerSaved.map(x=>({...x,title:x.summary_en||x.title,owner:true}))];
+  const localN=Object.keys(SAVED).length;
+  $("saved-count").textContent=localN?`(${localN})`:"";
+  $("saved-panel-count").textContent=items.length?`${items.length} saved`:"";
   $("saved-list").innerHTML=items.length?items.map(c=>`
     <div class="saved-row"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String(c.title).slice(0,110))}</a>
-    <span class="muted">${c.total!=null?esc(c.total)+" pts":""}</span>
-    <button type="button" data-unsave="${esc(keyOf(c))}">Remove</button></div>`).join("")
+    <span class="muted">${c.owner?"via GitHub save":(c.total!=null?esc(c.total)+" pts":"")}</span>
+    ${c.owner?"":`<button type="button" data-unsave="${esc(keyOf(c))}">Remove</button>`}</div>`).join("")
     :'<div class="empty">Nothing saved yet — tap Save on a find and it stays here on this device.</div>';
 }
 function renderLearned(r){

@@ -15,9 +15,9 @@ never auto-publishes.
 | Crew | Role | What they do |
 |---|---|---|
 | Night Owl | Patrol | Patrols 72 sources in parallel (official announcement layer first + curated picks for blind spots + community leads), fingerprint dedupe, only reports what's new |
-| Gold Sieve | Pre-screen | Keyword filter + six-dimension scoring (value / timeliness / threshold / credibility / risk / novelty, 0–5 each); only 20+ points go downstream; no strong signal caps at 19; red-line words are dropped outright |
-| Verifier | Verify | Calls the model to check quota / thresholds / card requirements / deadlines lead by lead, pitfalls up front; when unsure it writes "needs official verification" instead of inventing numbers |
-| Morning Brief | Brief | Clusters into new finds / 14–19 pt titles / expiring-soon countdown / source health and opens a GitHub issue; when there's nothing new it says so — no filler |
+| Gold Sieve | Pre-screen | Six-dimension scoring (value / timeliness / threshold / credibility / risk / novelty, 0–5 each) behind a relevance hard gate: no real offer signal (free quota / credits / tokens / trial), marketing catalogue copy, or an offer-free blog post caps at 19 no matter how official; at most 2 finds per vendor enter verification; red-line words are dropped outright |
+| Verifier | Verify | Fetches each 20+ lead's official page plus its pricing/terms links, quotes evidence sentences verbatim, and only then asks the model to judge from that evidence: English one-line summary, quota, confidence, pitfalls, deadline. No evidence or no model means extractive, clearly-labelled unverified — never invented numbers |
+| Morning Brief | Brief | Clusters into new finds / 14–19 pt titles / expiring-soon countdown / source health and opens a GitHub issue; when there's nothing new it says so — no filler. It also reads the owner's `approve` / `dismiss` / `save` commands from brief-issue comments and executes them |
 
 The contest agent's crew is separate from the owner's private studio:
 different names, data and quotas, never mixed.
@@ -65,9 +65,21 @@ respected. Demo screenshots: `docs/dashboard-demo.png`,
   publish-time recency adjust the six-dimension score within strict bounds.
   Navigation copy and stale posts are capped below the verification bar.
 - **Brief quality** — an At-a-glance evidence table, per-find signal chips
-  and score breakdown, structured Verifier output (quota / thresholds /
-  deadline / pitfalls / confidence / next official page), and a
-  how-to-read methodology note. Nothing new still means no filler.
+  and score breakdown, structured Verifier output (English summary /
+  quoted official-page evidence / quota / confidence / pitfalls /
+  deadline), and a how-to-read methodology note. Nothing new still
+  means no filler.
+- **Evidence-first verification** — Verifier fetches the lead's official
+  page and up to two same-host pricing/terms links (bounded pages and
+  time), extracts sentences mentioning quota / thresholds / deadlines,
+  and feeds those quotes to the model, which must judge from evidence
+  only and return structured JSON. Chinese titles get an English
+  `summary_en` for display. Model down or evidence missing degrades to
+  extractive quotes labelled unverified, confidence low.
+- **Relevance hard gate** — a 20+ score requires a real offer signal;
+  evergreen marketing catalogue copy (homepage cards ending in
+  查看详情, solution shelves) and offer-free engineering blogs cap at
+  19. Verification takes at most 2 finds per vendor.
 
 ## Dashboard extras
 
@@ -104,12 +116,32 @@ respected. Demo screenshots: `docs/dashboard-demo.png`,
 - **Run patrol now** — manual trigger button (`POST /api/patrol`).
   Concurrent runs are rejected, a 300s cooldown prevents spam, manual
   runs never open an issue, and `PATROL_TOKEN` can gate the endpoint.
+- **Live patrol theatre** — `GET /api/patrol/status` streams stage,
+  on-duty crew member, sources done/total and an event log; the
+  dashboard lights the working crew card and story step, lights map
+  dots as sources complete, and scrolls the patrol log live.
+  Reduced-motion is respected.
+- **GitHub two-way loop** — each round first reads recent brief-issue
+  comments through the GitHub connector. Only the owner's
+  `approve` / `dismiss` / `save <fp or keywords>` lines execute:
+  verdicts feed reflection learning, dismissed finds disappear, saved
+  finds open an idempotent tracking issue with a claim checklist and
+  deadline. Results are reported in the next brief. No gateway or no
+  commands is a silent skip.
+- **Ask Shepherd** — a question box (`POST /api/ask`) answered only
+  from patrol state (finds / deadlines / source health / reflection),
+  model first with local-rules fallback, labelled with the data
+  timestamp. Rate-limited per client and globally, 500-char cap;
+  question and data are treated as untrusted input.
+- **Clickable patrol map** — every dot is real data (verified source /
+  new find / expiring offer) and opens a detail card with score,
+  confidence and the official link.
 
 ## Files
 
 ```
-agent.py          patrol / pre-screen / verify / brief / open issue / resident loop (stdlib only, no deps)
-server.py         dashboard server (static page + /api/state + /api/feedback)
+agent.py          patrol / pre-screen / evidence verify / brief / owner commands / ask / resident loop (stdlib only, no deps)
+server.py         dashboard server (static page + /api/state + /api/feedback + /api/ask + patrol progress)
 web/index.html    dashboard (dark neon cyan & gold)
 run.sh            one-command Sprite start: first patrol + loop + serve
 tests/            unit tests (scoring / dedupe / countdown / no-secrets check)
@@ -166,6 +198,8 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `PORT` | `8080` | dashboard port |
 | `FETCH_RETRIES` / `LLM_RETRIES` | `2` | extra attempts on transient failures |
 | `PATROL_TOKEN` | unset | if set, manual patrol trigger needs the header |
+| `OWNER_LOGIN` | `DoubleBeef-Mc` | whose brief-issue comments count as commands |
+| `ASK_COOLDOWN_S` / `ASK_GLOBAL_PER_MIN` | `10` / `20` | Ask Shepherd rate limits |
 
 The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;
 the agent only counts down.
@@ -196,3 +230,16 @@ the agent only counts down.
   pending-issue queue. Unit tests 25/25; serve smoke (demo, feedback,
   duplicate-vote 409, patrol status) and a real dry-run (72 sources,
   70 up, 123 stories, 4 scored 20+) pass.
+- Full-upgrade round (2026-12-26): evidence-first verification (official
+  page + pricing/terms quotes, structured summary_en/confidence/
+  pitfalls/deadline, extractive unverified fallback), relevance hard
+  gate + marketing/blog caps + per-vendor verification cap, live patrol
+  theatre (stage/events progress), GitHub owner-command loop
+  (approve/dismiss/save + tracking issues), Ask Shepherd with rate
+  limits, merged deadline watch, clickable data-driven map, realistic
+  labelled demo data. Unit tests 41/41; serve smoke (demo, ask +
+  cooldown 429 + overlong 413, patrol status, feedback + duplicate 409)
+  and a real dry-run pass: 72 sources, 69 up, 123 stories, only the
+  Render $15 credits find over 20 (Baidu catalogue cards and the
+  Cloudflare Git blog capped at 19; Volcengine daily free tokens
+  clears the bar).
