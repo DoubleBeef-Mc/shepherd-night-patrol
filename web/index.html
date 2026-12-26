@@ -1253,10 +1253,10 @@ if(PARAMS.has("sweater")||store.get("shepherd-sweater",false))setSweater(true);
 const TOUR=[
   [".hero","The pitch","A personal agent lives on a Fly Sprite and patrols 72 official sources for free AI resources while the owner sleeps. Gold dots are new finds, red are expiring offers — every dot is real patrol data, click one."],
   [".story","Four-person crew","Night Owl patrols, Gold Sieve pre-screens with six-dimension scoring behind a relevance hard gate, Verifier quotes official-page evidence, Morning Brief opens a GitHub issue."],
-  ["#cands","Verified finds","Each find carries an English summary, evidence quoted from the official page, pitfalls up front, and a why-for-you line from the owner profile. Possible repeats are flagged from semantic memory."],
+  ["#cands","Verified finds","Each find carries an English summary, evidence quoted from the official page, pitfalls up front, and a why-for-you line from the owner profile. Possible repeats are flagged from vector memory (Pinecone, local hashed embeddings)."],
   ["#bounty-panel","Bounties on the side","Free resources stay the main patrol. On the side it scans paid GitHub bounties, scores amount against competition, flags KYC and stake traps, and re-checks the original issue through the GitHub connector before recommending one."],
   ["#dls","Deadline Watch","Watched offers are re-checked every patrol: alive, changed, or gone — a single fetch failure never cries gone. Export the deadlines as a calendar file."],
-  ["#ask-q","Ask Shepherd","Ask in plain words. Answers come only from patrol data plus Pinecone semantic memory of past finds, with the data timestamp shown."],
+  ["#ask-q","Ask Shepherd","Ask in plain words. Answers come only from patrol data plus Pinecone vector memory of past finds (local hashed embeddings), with the data timestamp shown."],
   ["#sweater-btn","One more thing","Sweater Mode. For the Ugliest Sweater Award. The crew insists it is festive."]];
 let tourIdx=-1,tourTimer=null;
 function tourShow(i){

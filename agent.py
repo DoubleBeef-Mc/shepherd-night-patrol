@@ -39,7 +39,7 @@ COMMANDS_FILE = DATA / "owner-commands.json"   # processed GitHub comment ids
 SAVED_FILE = DATA / "saved-finds.json"          # owner-saved finds (GitHub save)
 DISMISSED_FILE = DATA / "dismissed.json"        # owner-dismissed fingerprints
 WATCH_SNAPSHOT_FILE = DATA / "watch-snapshot.json"  # watchlist page signals
-MEMORY_FILE = DATA / "memory.jsonl"            # local semantic-memory fallback
+MEMORY_FILE = DATA / "memory.jsonl"            # local vector-memory fallback
 PROFILE_FILE = DATA / "profile.json"           # owner personalization profile
 OWNER_LOGIN = os.environ.get("OWNER_LOGIN", "DoubleBeef-Mc")
 # Extra attempts (beyond the first) for transient failures only.
@@ -59,7 +59,7 @@ MODEL = os.environ.get("PATROL_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash-1214")
 # still thinks after the primary free preview ends. Empty = not configured.
 FALLBACK_GATEWAY = os.environ.get("FALLBACK_GATEWAY", "")
 FALLBACK_MODEL = os.environ.get("FALLBACK_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash")
-# Pinecone semantic memory via its Sprites connector (partner connector).
+# Pinecone vector memory via its Sprites connector (partner connector).
 # The gateway base MUST carry the connection-id suffix (verified on the
 # Sprite 2026-12-26: the bare .../gateway/pinecone 404s with "no pinecone
 # connection configured for this organization"; sprite-env connectors find
@@ -76,7 +76,7 @@ PINECONE_GATEWAY = os.environ.get("PINECONE_GATEWAY",
 PINECONE_INDEX_HOST = os.environ.get("PINECONE_INDEX_HOST", "")
 PINECONE_INDEX = os.environ.get("PINECONE_INDEX", "shepherd-night-patrol")
 PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "__default__")
-PINECONE_EMBED_MODEL = os.environ.get("PINECONE_EMBED_MODEL", "multilingual-e5-large")
+EMBED_DIM = 1024  # must match the index embedding field dimension
 # Which repo the brief issue goes to (owner/repo); override at deploy time
 BRIEF_REPO = os.environ.get("BRIEF_REPO", "DoubleBeef-Mc/cyber-shepherd")
 RUN_HOUR_CST = int(os.environ.get("RUN_HOUR_CST", "9"))  # daily patrol hour (Beijing)
@@ -1415,7 +1415,7 @@ def build_brief(candidates, health, verified_text, top, reflection=None,
         if brain:
             bits.append(f"brain: {brain.get('status')} ({brain.get('model')})")
         if memory:
-            bits.append(f"semantic memory: {memory.get('backend')} "
+            bits.append(f"vector memory: {memory.get('backend')} "
                         f"({memory.get('remembered', 0)} new finds remembered)")
         parts += ["", "## Agent status", "- " + " · ".join(bits)]
     parts += ["", "## How to read this brief",
@@ -1645,11 +1645,14 @@ def fetch_and_apply_owner_commands(candidates, create_tracking=True):
 
 
 
-# ---------------- Semantic memory: Pinecone connector + local fallback ----
-# Partner connector: Pinecone. Finds are embedded (hosted inference,
-# multilingual-e5-large) and upserted as documents (embedding field)
-# through the Sprites connector
-# gateway — the Pinecone API key never enters the Sprite. When Pinecone
+# ---------------- Vector memory: Pinecone connector + local fallback ----
+# Partner connector: Pinecone. The Fly connector does not support hosted
+# embedding (verified on the Sprite 2026-12-26: POST /inference/embed
+# 403 "endpoint is not supported by the Pinecone connector"), so finds
+# get local hashed TF vectors (feature hashing, 1024-dim — a lexical
+# similarity approximation, not neural embeddings) and are upserted as
+# documents (embedding field) through the Sprites connector gateway —
+# the Pinecone API key never enters the Sprite. When Pinecone
 # is not configured or unreachable, a local TF-IDF cosine index over the
 # same records serves the identical interface, so memory never goes
 # missing; the dashboard labels which backend answered.
@@ -1725,9 +1728,9 @@ def _pinecone_post(path, payload, base=None, timeout=30, version="2026-10"):
     # Through the Sprites connector gateway: no token header, the gateway
     # injects the stored Pinecone key. Documents API, addressed by index
     # name and namespace in the path (per the connector usage_snippet):
-    # /indexes/<name>/namespaces/<ns>/documents/{upsert,search}, plus
-    # /inference/embed for hosted embeddings (path not yet verified live;
-    # failure degrades to local TF-IDF memory).
+    # /indexes/<name>/namespaces/<ns>/documents/{upsert,search}.
+    # Hosted embedding is not supported by this connector (403 verified
+    # 2026-12-26); vectors are computed locally by _hash_embed.
     req = urllib.request.Request(
         (base or PINECONE_GATEWAY).rstrip("/") + path,
         data=json.dumps(payload).encode(),
@@ -1737,13 +1740,42 @@ def _pinecone_post(path, payload, base=None, timeout=30, version="2026-10"):
         return json.loads(r.read() or b"{}")
 
 
-def _pinecone_embed(texts, input_type="passage"):
-    payload = {"model": PINECONE_EMBED_MODEL,
-               "inputs": [{"text": t[:2000]} for t in texts],
-               "parameters": {"input_type": input_type, "truncate": "END"}}
-    # REST inputs are {"text": ...} objects (official Generate vectors API).
-    data = _pinecone_post("/inference/embed", payload)
-    return [row["values"] for row in data.get("data") or []]
+def _hash_embed(texts):
+    """Deterministic local embeddings: feature hashing over _tokens.
+
+    Each token hashes (sha256, stable across runs/processes) into one of
+    EMBED_DIM buckets with a pseudo-random sign; weights are sublinear TF
+    (1 + log count). L2-normalized, so cosine similarity tracks token
+    overlap. This is a lexical approximation stored in Pinecone for
+    vector search — not a neural embedding model.
+    """
+    out = []
+    for text in texts:
+        counts = {}
+        for t in _tokens((text or "")[:2000]):
+            counts[t] = counts.get(t, 0) + 1
+        vec = [0.0] * EMBED_DIM
+        for tok, c in counts.items():
+            h = hashlib.sha256(tok.encode("utf-8")).digest()
+            idx = int.from_bytes(h[:4], "little") % EMBED_DIM
+            sign = 1.0 if h[4] & 1 else -1.0
+            vec[idx] += sign * (1.0 + math.log(c))
+        norm = math.sqrt(sum(x * x for x in vec))
+        if norm:
+            vec = [x / norm for x in vec]
+        out.append(vec)
+    return out
+
+
+def _err_detail(e):
+    """Error string with response-body summary for HTTP failures."""
+    body = ""
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            body = e.read().decode("utf-8", "replace")[:200].strip()
+        except Exception:
+            body = ""
+    return (f"{e} {body}".strip())[:300]
 
 
 def _pinecone_data_base():
@@ -1751,7 +1783,7 @@ def _pinecone_data_base():
 
 
 def _pinecone_search(query, k=5):
-    vec = _pinecone_embed([query], input_type="query")[0]
+    vec = _hash_embed([query])[0]
     # Namespace travels in the path only; no namespace field in the body.
     data = _pinecone_post(
         f"/indexes/{PINECONE_INDEX}/namespaces/{PINECONE_NAMESPACE}"
@@ -1783,19 +1815,19 @@ def _pinecone_search(query, k=5):
 
 
 def memory_search(query, k=5):
-    """Semantic recall over past finds. Pinecone when configured,
+    """Recall over past finds by vector similarity. Pinecone when configured,
     local TF-IDF otherwise (and as fallback if Pinecone errors)."""
     if _pinecone_configured():
         try:
             return _pinecone_search(query, k)
         except Exception as e:
-            log("pinecone_search_failed", error=str(e)[:200])
+            log("pinecone_search_failed", error=_err_detail(e))
     return _local_memory_search(query, k)
 
 
 def memory_upsert(candidates, date=None):
     """Remember tonight's finds. Always written locally (fallback corpus);
-    also embedded + upserted to Pinecone when the connector is configured.
+    also hash-embedded + upserted to Pinecone when the connector is configured.
     Returns {backend, remembered, pinecone_ok}."""
     date = date or now_cst().strftime("%Y-%m-%d")
     records = []
@@ -1821,7 +1853,7 @@ def memory_upsert(candidates, date=None):
     pinecone_ok = None
     if _pinecone_configured():
         try:
-            vectors = _pinecone_embed([r["text"] for r in records])
+            vectors = _hash_embed([r["text"] for r in records])
             _pinecone_post(
                 f"/indexes/{PINECONE_INDEX}/namespaces/{PINECONE_NAMESPACE}"
                 "/documents/upsert", {
@@ -1833,14 +1865,14 @@ def memory_upsert(candidates, date=None):
             pinecone_ok = True
         except Exception as e:
             pinecone_ok = False
-            log("pinecone_upsert_failed", error=str(e)[:200])
+            log("pinecone_upsert_failed", error=_err_detail(e))
     return {"backend": memory_backend(), "remembered": len(fresh),
             "pinecone_ok": pinecone_ok,
             "total": len(known) + len(fresh)}
 
 
 def mark_possible_repeats(candidates, threshold=0.90):
-    """Flag finds that semantically repeat something remembered from an
+    """Flag finds that repeat (by vector similarity) something remembered from an
     earlier patrol (same story resurfacing under a new headline)."""
     for c in candidates:
         try:
@@ -2377,7 +2409,7 @@ def ask_shepherd(question, state, llm_fn=None):
         if hits and any(w in question.lower() for w in
                         ["before", "remember", "history", "earlier", "seen",
                          "repeat", "last week", "previously"]):
-            answer += "\n\nFrom semantic memory (" + ctx["memory_backend"] + "):\n" + \
+            answer += "\n\nFrom vector memory (" + ctx["memory_backend"] + "):\n" + \
                 "\n".join(f"- {h.get('summary_en') or h.get('title')} "
                           f"({h.get('date') or 'earlier patrol'}, "
                           f"similarity {h['score']})" for h in hits[:3])
@@ -2455,7 +2487,7 @@ def run_once(dry_run=False, no_issue=False):
     except Exception as e:
         watch_changes = []
         errors.append(f"watch check failed: {str(e)[:160]}")
-    # Semantic memory: flag repeats of earlier finds, then remember tonight.
+    # Vector memory: flag repeats of earlier finds, then remember tonight.
     memory_info = {"backend": memory_backend(), "remembered": 0}
     if not dry_run:
         try:

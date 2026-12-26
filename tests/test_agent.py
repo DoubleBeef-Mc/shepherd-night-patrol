@@ -528,10 +528,7 @@ def test_memory_pinecone_path_mocked(tmp_path, monkeypatch):
     calls = []
     def fake_post(path, payload, base=None, timeout=30, version="2026-10"):
         calls.append((path, payload))
-        if path == "/inference/embed":
-            assert payload["inputs"] and all(
-                set(i) == {"text"} for i in payload["inputs"])
-            return {"data": [{"values": [0.1] * 1024} for _ in payload["inputs"]]}
+        assert "/inference/embed" not in path  # connector: unsupported
         if path.endswith("/documents/search"):
             return {"matches": [{"_id": "a1", "_score": 0.93, "fields": {
                 "title": "Old find", "summary_en": "Old $200 credits",
@@ -560,6 +557,7 @@ def test_memory_pinecone_path_mocked(tmp_path, monkeypatch):
     assert srch["score_by"][0]["fields"] == ["embedding"]
     assert "namespace" not in srch and srch["top_k"] >= 1
     assert "summary_en" in srch["include_fields"]
+    assert srch["score_by"][0]["values"] == agent._hash_embed(["credits"])[0]
 
 
 def test_pinecone_default_gateway_not_configured_locally(monkeypatch):
@@ -571,6 +569,25 @@ def test_pinecone_default_gateway_not_configured_locally(monkeypatch):
     # Bare gateway without connection-id suffix 404s on the Sprite
     # (verified 2026-12-26); the default must carry the suffix.
     assert agent._PINECONE_DEFAULT_GATEWAY == "http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA"
+
+
+def test_hash_embed_dim_norm_deterministic_similarity():
+    import math
+    a, b, c = agent._hash_embed([
+        "Northwind gives $200 free credits no card required",
+        "free credits from Northwind, no card needed",
+        "HarborDB free storage tier ten gigabytes"])
+    assert agent.EMBED_DIM == 1024
+    for v in (a, b, c):
+        assert len(v) == 1024
+        assert abs(math.sqrt(sum(x * x for x in v)) - 1.0) < 1e-9
+    # deterministic across calls (stable hash, not PYTHONHASHSEED)
+    assert agent._hash_embed(
+        ["Northwind gives $200 free credits no card required"])[0] == a
+    cos = lambda x, y: sum(p * q for p, q in zip(x, y))
+    assert cos(a, a) > 0.999
+    assert cos(a, b) > cos(a, c)  # similar text ranks closer
+    assert agent._hash_embed([""])[0] == [0.0] * 1024
 
 
 def test_watchlist_change_and_gone_needs_consecutive_failures():

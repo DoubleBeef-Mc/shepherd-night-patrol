@@ -47,13 +47,16 @@ different names, data and quotas, never mixed.
   expired free preview never leaves the agent brainless. The brief and
   dashboard report which brain answered: primary / fallback / degraded.
 - **Pinecone connector** (Hack-mas partner connector, connected):
-  semantic memory on the Documents API. The index
+  vector memory on the Documents API. The index
   `shepherd-night-patrol` (Starter plan, serverless AWS us-east-1) has an
   `embedding` dense-vector field (1024-dim, cosine) plus a full-text
-  `title` field. Every find is embedded with Pinecone hosted inference
-  (`multilingual-e5-large`, 1024-dim, `/inference/embed` after the
-  gateway — path pending live verification, failure degrades to local
-  memory) and upserted as a document through the connector gateway at
+  `title` field. The Fly connector does not support hosted embedding
+  (verified on the Sprite 2026-12-26: `POST /inference/embed` returns
+  403 "endpoint is not supported by the Pinecone connector"), so every
+  find is embedded locally with deterministic hashed TF vectors
+  (feature hashing, 1024-dim, L2-normalized — a lexical similarity
+  approximation, not a neural embedding model) and upserted as a
+  document through the connector gateway at
   `/indexes/shepherd-night-patrol/namespaces/__default__/documents/upsert`
   (search likewise under `.../documents/search`; namespace travels in
   the path, per the connector usage snippet). The gateway URL must carry
@@ -204,7 +207,7 @@ respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full
 - **Near misses & Watching** — 14–19 pt finds and the watchlist/source
   health summary keep the dashboard honest and full even on a quiet
   night when only one find clears the bar. No padding, ever.
-- **Semantic memory (Pinecone)** — see Architecture. Ask Shepherd
+- **Vector memory (Pinecone, local hashed embeddings)** — see Architecture. Ask Shepherd
   cites remembered finds; possible repeats are chipped on the card.
 - **Fallback brain** — primary → fallback failover chain for every
   model call (Verifier and Ask alike), status shown in the footer.
@@ -263,7 +266,7 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    ```
    BRIEF_REPO=DoubleBeef-Mc/cyber-shepherd python3 agent.py run
    ```
-5. Resident + dashboard (set `PINECONE_GATEWAY` explicitly so semantic
+5. Resident + dashboard (set `PINECONE_GATEWAY` explicitly so vector
    memory uses the Pinecone connector; keep the public patrol cooldown):
    ```
    PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 bash run.sh
@@ -300,7 +303,7 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `PINECONE_GATEWAY` | `http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA` | Pinecone connector gateway base; only counts as configured when set explicitly, otherwise local TF-IDF memory |
 | `PINECONE_INDEX` | `shepherd-night-patrol` | Pinecone index name (1024-dim, cosine, aws us-east-1) |
 | `PINECONE_INDEX_HOST` | unset | optional data-plane base override |
-| `PINECONE_NAMESPACE` / `PINECONE_EMBED_MODEL` | `__default__` / `multilingual-e5-large` | Documents API namespace / hosted embedding model |
+| `PINECONE_NAMESPACE` | `__default__` | Documents API namespace (embeddings are local hashed TF vectors, 1024-dim) |
 | `BOUNTY_FEED_URL` / `BOUNTY_FEED_FALLBACK_URL` | dailybugbounties JSON / earn-now | bounty aggregator feeds (leads only) |
 
 The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;
@@ -346,8 +349,9 @@ the agent only counts down.
   Cloudflare Git blog capped at 19; Volcengine daily free tokens
   clears the bar).
 - Round 2 (2026-12-26): fallback-brain failover chain (primary /
-  fallback / degraded status in brief + dashboard), Pinecone semantic
-  memory via the partner connector with local TF-IDF fallback
+  fallback / degraded status in brief + dashboard), Pinecone vector
+  memory via the partner connector (local hashed TF embeddings;
+  hosted embedding unsupported by the connector, verified 2026-12-26) with local TF-IDF fallback
   (repeat flagging, Ask retrieval), watchlist change detection
   (alive / changed / gone, consecutive-failure rule), owner profile
   personalization with why-for-you, near-misses + watching panels,
