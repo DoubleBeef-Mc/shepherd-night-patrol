@@ -369,6 +369,27 @@ button.dot:hover,button.dot:focus-visible{transform:translate(-50%,-50%) scale(1
 .watch-status.gone{color:#fecdd3;border-color:rgba(251,113,133,.65)}
 .watch-status.unknown{color:var(--muted);border-color:var(--line)}
 .agent-status{font-family:var(--mono);font-size:12.5px;color:var(--cyan)}
+/* bounty side-patrol */
+.bounty-note{color:var(--faint);font-size:13px;margin:-4px 0 8px}
+.bounty-row{display:flex;gap:16px;align-items:flex-start;padding:13px 0;
+  border-bottom:1px dashed var(--line-soft)}
+.bounty-row:last-child{border-bottom:0}
+.bounty-amt{font-family:var(--serif);font-size:30px;line-height:1;color:var(--gold);
+  min-width:104px;text-align:right}
+.bounty-amt small{display:block;font-family:var(--mono);font-size:11px;
+  color:var(--faint);margin-top:5px;letter-spacing:.5px}
+.bounty-main{min-width:0;flex:1}
+.bounty-main a{color:var(--text);text-decoration:none;font-weight:600}
+.bounty-main a:hover{color:var(--cyan)}
+.bounty-meta{color:var(--muted);font-size:13.5px;margin-top:3px}
+.bounty-why{color:var(--gold-soft);font-size:13.5px;margin-top:4px}
+.badge{display:inline-block;border-radius:999px;padding:1px 9px;font-size:11px;
+  letter-spacing:.6px;font-weight:700;border:1px solid;vertical-align:2px;margin-left:7px}
+.badge.ok{color:#a7f3d0;border-color:rgba(52,211,153,.55)}
+.badge.unv{color:var(--gold-soft);border-color:rgba(242,193,78,.55)}
+.badge.new{color:#0b1a30;background:var(--gold);border-color:var(--gold)}
+.badge.warn{color:#fecdd3;border-color:rgba(251,113,133,.6)}
+@media(max-width:560px){.bounty-amt{font-size:23px;min-width:78px}}
 .top-actions .ghost{background:rgba(14,116,144,.16);color:var(--cyan);
   border:1px solid rgba(45,212,238,.45);box-shadow:none;padding:10px 18px;font-size:14px}
 .top-actions .ghost:hover{transform:none;box-shadow:0 0 14px rgba(45,212,238,.25)}
@@ -455,7 +476,7 @@ body.sweater .sweater-banner{display:block}
     <h2>Free AI resources,<br>guarded <em>while you sleep.</em></h2>
     <p>Every night this agent patrols <b>72 official and curated sources</b> for free
     AI quotas, credits and tools, scores what it finds, verifies the fine print,
-    and leaves you a brief by morning.</p>
+    and leaves you a brief by morning. Free resources first — paid bounties on the side.</p>
     <ul class="hero-points">
       <li><svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="#2dd4ee" stroke-width="2"/><path d="m20 20-3.8-3.8" stroke="#f2c14e" stroke-width="2" stroke-linecap="round"/></svg>
         <span><b>Official first.</b> Vendor announcements lead; community posts are leads, never proof.</span></li>
@@ -619,6 +640,12 @@ body.sweater .sweater-banner{display:block}
       <h2>Near Misses <span class="count" id="near-count"></span></h2>
       <div id="near-misses"><div class="empty">Finds that almost cleared the bar will wait here.</div></div>
     </section>
+    <section class="panel" id="bounty-panel">
+      <h2>Bounties Worth a Look <span class="count" id="bounty-count"></span></h2>
+      <div class="bounty-note">Free resources first; paid bounties on the side.
+        Amounts are aggregator-reported leads — the original issue is the truth.</div>
+      <div id="bounties"><div class="empty">The side-patrol has not reported yet.</div></div>
+    </section>
     <section class="panel">
       <h2>Watching <span class="count" id="watching-count"></span></h2>
       <div id="watching"><div class="empty">Watched offers and source health, at a glance.</div></div>
@@ -657,8 +684,15 @@ body.sweater .sweater-banner{display:block}
           <label style="display:flex;gap:8px;align-items:center">
             <input type="checkbox" id="pf-card" checked> Card-required offers are OK</label>
         </div>
+        <div class="row2">
+          <label style="display:flex;gap:8px;align-items:center">
+            <input type="checkbox" id="pf-bounties" checked> Bounty side-patrol</label>
+        </div>
         <div>Interests
           <div class="interests" id="pf-interests"></div>
+        </div>
+        <div>Bounty languages
+          <div class="interests" id="pf-languages"></div>
         </div>
         <label>Minimum score shown: <b id="pf-min-label">14</b>
           <input type="range" id="pf-min" min="0" max="25" step="1" value="14"></label>
@@ -678,6 +712,7 @@ body.sweater .sweater-banner{display:block}
         <button type="button" data-ask="What are tonight's best finds?">Tonight's best finds</button>
         <button type="button" data-ask="How is source health?">Source health</button>
         <button type="button" data-ask="What have you learned from my feedback?">What you learned</button>
+        <button type="button" data-ask="Any bounties worth a look?">Bounties worth a look</button>
       </div>
       <div class="ask-answer" id="ask-answer" aria-live="polite"></div>
     </section>
@@ -815,7 +850,7 @@ async function load(){
     (mem.backend?` · memory ${mem.backend}`:"")+
     (s.demo?" · demo data":"");
   renderCands();renderSaved();renderLearned(s.reflection);
-  renderNearMisses();renderWatching();
+  renderNearMisses();renderWatching();renderBounties();
   if((s.errors||[]).length)toast("Heads up: "+s.errors[0]);
   const sh=s.source_health||{};
   $("health-summary").textContent=sh.uptime_pct!=null?
@@ -1127,22 +1162,57 @@ function renderWatching(){
   $("watching").innerHTML=rows.join("")||
     '<div class="empty">Watchlist re-checks run with every patrol.</div>';
 }
+/* ---- bounties worth a look (side-patrol) ---- */
+function renderBounties(){
+  const panel=$("bounty-panel");if(!panel)return;
+  const off=PROFILE.bounties===false;
+  panel.style.display=off?"none":"";
+  if(off)return;
+  const rows=(STATE||{}).bounties||[];
+  const meta=(STATE||{}).bounty_meta||{};
+  $("bounty-count").textContent=rows.length?
+    `${rows.length} of ${meta.scanned??rows.length} scanned`:"";
+  $("bounties").innerHTML=rows.length?rows.map(b=>{
+    const v=b.verification||{};
+    const badge=v.verified
+      ?`<span class="badge ok">ISSUE ${esc(String(v.state||"").toUpperCase())} · CHECKED</span>`
+      :`<span class="badge unv">UNVERIFIED</span>`;
+    const warns=(b.warnings||[]).map(w=>
+      `<span class="badge warn">${esc(w.replaceAll("_"," ").toUpperCase())}</span>`).join("");
+    const metaBits=[b.repo,b.language,
+      `${b.attempts||0} attempt(s) · ${b.open_prs||0} open PR(s)`,
+      b.age_days!=null?`${b.age_days}d old`:null,
+      b.platform].filter(Boolean).join(" · ");
+    return `<div class="bounty-row">
+      <div class="bounty-amt">$${Number(b.amount_usd||0).toLocaleString()}
+        <small>${b.total} pts</small></div>
+      <div class="bounty-main">
+        <a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.title)}</a>${b.is_new?'<span class="badge new">NEW</span>':""}${badge}${warns}
+        <div class="bounty-meta">${esc(metaBits)}</div>
+        ${b.why_for_you?`<div class="bounty-why">${esc(b.why_for_you)}</div>`:""}
+      </div></div>`}).join("")
+    :'<div class="empty">Nothing worth a look tonight — the boards were crowded, stale, or trap-shaped. The Shepherd does not pad this list either.</div>';
+}
 /* ---- owner profile ---- */
 const INTERESTS=["credits","tokens","gpu","student","devtools","storage","models"];
+const LANGUAGES=["Python","TypeScript","JavaScript","Rust","Go","Java","C++","Solidity"];
 let PROFILE=store.get("shepherd-profile",
-  {region:"global",accept_card:true,interests:[],min_score:14});
+  {region:"global",accept_card:true,interests:[],min_score:14,bounties:true,languages:[]});
 function renderProfile(){
   $("pf-region").value=PROFILE.region||"global";
   $("pf-card").checked=PROFILE.accept_card!==false;
+  $("pf-bounties").checked=PROFILE.bounties!==false;
   $("pf-min").value=PROFILE.min_score??14;
   $("pf-min-label").textContent=PROFILE.min_score??14;
   $("pf-interests").innerHTML=INTERESTS.map(i=>
     `<button type="button" data-interest="${i}" aria-pressed="${(PROFILE.interests||[]).includes(i)}">${i}</button>`).join("");
+  $("pf-languages").innerHTML=LANGUAGES.map(l=>
+    `<button type="button" data-language="${esc(l)}" aria-pressed="${(PROFILE.languages||[]).includes(l)}">${esc(l)}</button>`).join("");
 }
 async function saveProfile(){
   store.set("shepherd-profile",PROFILE);
   $("minscore").value=String([0,14,20].includes(+PROFILE.min_score)?PROFILE.min_score:14);
-  renderCands();
+  renderCands();renderBounties();
   if(STATIC_DEMO){toast("Profile saved on this device (demo).");return}
   try{
     await fetch("/api/profile",{method:"POST",
@@ -1152,6 +1222,13 @@ async function saveProfile(){
 }
 $("pf-region").addEventListener("change",e=>{PROFILE.region=e.target.value;saveProfile()});
 $("pf-card").addEventListener("change",e=>{PROFILE.accept_card=e.target.checked;saveProfile()});
+$("pf-bounties").addEventListener("change",e=>{PROFILE.bounties=e.target.checked;saveProfile()});
+$("pf-languages").addEventListener("click",e=>{
+  const b=e.target.closest("[data-language]");if(!b)return;
+  const l=b.dataset.language,set=new Set(PROFILE.languages||[]);
+  set.has(l)?set.delete(l):set.add(l);
+  PROFILE.languages=[...set];renderProfile();saveProfile();
+});
 $("pf-min").addEventListener("input",e=>{PROFILE.min_score=+e.target.value;
   $("pf-min-label").textContent=e.target.value});
 $("pf-min").addEventListener("change",saveProfile);
@@ -1177,6 +1254,7 @@ const TOUR=[
   [".hero","The pitch","A personal agent lives on a Fly Sprite and patrols 72 official sources for free AI resources while the owner sleeps. Gold dots are new finds, red are expiring offers — every dot is real patrol data, click one."],
   [".story","Four-person crew","Night Owl patrols, Gold Sieve pre-screens with six-dimension scoring behind a relevance hard gate, Verifier quotes official-page evidence, Morning Brief opens a GitHub issue."],
   ["#cands","Verified finds","Each find carries an English summary, evidence quoted from the official page, pitfalls up front, and a why-for-you line from the owner profile. Possible repeats are flagged from semantic memory."],
+  ["#bounty-panel","Bounties on the side","Free resources stay the main patrol. On the side it scans paid GitHub bounties, scores amount against competition, flags KYC and stake traps, and re-checks the original issue through the GitHub connector before recommending one."],
   ["#dls","Deadline Watch","Watched offers are re-checked every patrol: alive, changed, or gone — a single fetch failure never cries gone. Export the deadlines as a calendar file."],
   ["#ask-q","Ask Shepherd","Ask in plain words. Answers come only from patrol data plus Pinecone semantic memory of past finds, with the data timestamp shown."],
   ["#sweater-btn","One more thing","Sweater Mode. For the Ugliest Sweater Award. The crew insists it is festive."]];

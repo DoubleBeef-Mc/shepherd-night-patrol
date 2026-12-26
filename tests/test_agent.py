@@ -595,3 +595,152 @@ def test_build_ics_deadlines_and_saved():
     assert "TRIGGER:-P1D" in ics
     assert ics.count("BEGIN:VEVENT") == 2
     assert "\r\n" in ics
+
+
+# ---- bounty side-patrol ----
+_DBB = _json.dumps({"bounties": [
+    {"title": "Add retry cookbook example", "kind": "issue",
+     "url": "https://github.com/urllib3/urllib3/issues/5514",
+     "repo_full": "urllib3/urllib3", "language": "Python",
+     "amount_usd": 100.0, "attempts": 0, "open_prs": 0, "comments": 2,
+     "stars": 4096, "created_at": "2026-12-26T10:00:29Z",
+     "sources": ["title"], "payout": "maintainer", "kyc": None,
+     "verified_payer": False, "crowded": False, "locked": False},
+    {"title": "Stake 500 USDC bond, KYC required, mass DM campaign",
+     "kind": "issue", "url": "https://github.com/x/y/issues/9",
+     "repo_full": "x/y", "language": "Solidity", "amount_usd": 900.0,
+     "attempts": 8, "open_prs": 4, "comments": 30, "stars": 12,
+     "created_at": "2026-11-01T00:00:00Z", "sources": ["algora"],
+     "payout": "algora", "kyc": True, "verified_payer": True,
+     "crowded": True, "locked": False},
+    {"title": "Sky bug bounty", "kind": "security",
+     "url": "https://immunefi.com/bug-bounty/sky/",
+     "amount_usd": 10000000.0},
+    {"title": "No amount row", "kind": "issue",
+     "url": "https://github.com/a/b/issues/1"},
+]})
+
+
+def test_parse_bounty_feed_dailybugbounties():
+    rows = agent.parse_bounty_feed(_DBB, feed_name="dailybugbounties")
+    assert len(rows) == 2  # security programme + amount-less row dropped
+    top = rows[0]
+    assert top["repo"] == "urllib3/urllib3" and top["language"] == "Python"
+    assert top["amount_usd"] == 100.0 and top["attempts"] == 0
+    assert "payout_unverified" in top["warnings"]
+
+
+def test_parse_bounty_feed_earn_now_shape():
+    body = _json.dumps({"items": [
+        {"title": "Build a game prototype", "est_usd": 10,
+         "source": "taskmarket", "url": "https://taskmarket.dev/tasks/1",
+         "requires": ["agent_account", "wallet_evm"]}]})
+    rows = agent.parse_bounty_feed(body, feed_name="agent-bounty-feed")
+    assert len(rows) == 1 and rows[0]["platform"] == "taskmarket"
+    assert "wallet" in rows[0]["warnings"]
+    assert agent.parse_bounty_feed("not json") == []
+
+
+def test_bounty_redline_flags_and_scoring():
+    rows = agent.parse_bounty_feed(_DBB)
+    clean, trap = rows[0], rows[1]
+    assert {"kyc", "stake", "spammy", "crowded"} <= set(trap["warnings"])
+    s_clean = agent.score_bounty(clean)
+    s_trap = agent.score_bounty(trap)
+    # $900 trap with KYC/stake/spam and a crowd scores below the clean $100.
+    assert s_trap["total"] < s_clean["total"]
+    assert s_trap["dims"]["risk"] <= 1.0
+    assert "pitfalls" in s_trap["why_for_you"]
+
+
+def test_bounty_language_profile_match():
+    rows = agent.parse_bounty_feed(_DBB)
+    base = agent.score_bounty(rows[0])
+    matched = agent.score_bounty(rows[0], profile={"languages": ["Python"]})
+    missed = agent.score_bounty(rows[0], profile={"languages": ["Rust"]})
+    assert matched["total"] == base["total"] + 1.5
+    assert "your languages" in matched["why_for_you"]
+    assert missed["total"] == base["total"] - 1.0
+
+
+def test_patrol_bounties_dedupe_seen_and_verify():
+    seen = set()
+    def fake_fetch(url):
+        return 200, _DBB, 5, 1
+    def fake_get(path):
+        assert path == "/repos/urllib3/urllib3/issues/5514" or \
+            path == "/repos/x/y/issues/9"
+        return {"state": "open", "comments": 2,
+                "updated_at": "2026-12-26T10:12:40Z"}
+    top, meta = agent.patrol_bounties(seen, fetch_fn=fake_fetch,
+                                      get_fn=fake_get)
+    assert meta["feed_ok"] and meta["scanned"] == 2 and meta["new"] == 2
+    assert top[0]["repo"] == "urllib3/urllib3"
+    assert top[0]["verification"]["verified"] is True
+    assert top[0]["verification"]["state"] == "open"
+    assert top[0]["is_new"] is True
+    # Second round: same rows are known (seen), still listed, not NEW.
+    top2, meta2 = agent.patrol_bounties(seen, fetch_fn=fake_fetch,
+                                        get_fn=fake_get)
+    assert meta2["new"] == 0 and top2[0]["is_new"] is False
+
+
+def test_patrol_bounties_closed_dropped_and_gateway_down():
+    def fake_fetch(url):
+        return 200, _DBB, 5, 1
+    def closed_get(path):
+        return {"state": "closed", "comments": 0}
+    top, _ = agent.patrol_bounties(set(), fetch_fn=fake_fetch,
+                                   get_fn=closed_get)
+    assert top == []  # closed issues are never recommended
+    def boom_get(path):
+        raise RuntimeError("gateway down")
+    top2, _ = agent.patrol_bounties(set(), fetch_fn=fake_fetch,
+                                    get_fn=boom_get)
+    assert top2 and top2[0]["verification"]["verified"] is False
+    # Feed down entirely: empty, no raise.
+    top3, meta3 = agent.patrol_bounties(
+        set(), fetch_fn=lambda u: (503, "", 1, 1))
+    assert top3 == [] and meta3["feed_ok"] is False
+
+
+def test_bounty_profile_switch_and_brief_section():
+    assert agent.DEFAULT_PROFILE["bounties"] is True
+    off = agent.normalize_profile({"bounties": False, "languages": ["Python", "Nope"]})
+    assert off["bounties"] is False and off["languages"] == ["Python"]
+    rows, meta = agent.patrol_bounties(
+        set(), fetch_fn=lambda u: (200, _DBB, 5, 1), verify=False)
+    brief = agent.build_brief([], [{"source": "x", "ok": True}], None, [],
+                              bounties=rows, bounty_meta=meta)
+    assert "Bounties worth a look" in brief
+    assert "aggregator-reported" in brief and "unverified" in brief
+    assert "urllib3/urllib3" in brief
+    brief_off = agent.build_brief(
+        [], [{"source": "x", "ok": True}], None, [], bounties=[],
+        bounty_meta={"enabled": False})
+    assert "Bounties worth a look" not in brief_off
+
+
+def test_ask_bounties_local():
+    state = agent.demo_state()
+    assert len(state["bounties"]) == 3
+    assert all(b["verification"]["verified"] for b in state["bounties"])
+    def boom(messages, max_tokens=700):
+        raise RuntimeError("brain down")
+    out = agent.ask_shepherd("Any bounties worth a look?", state, llm_fn=boom)
+    assert "Bounties worth a look" in out["answer"]
+    assert "feed-reported" in out["answer"] and "$" in out["answer"]
+
+
+def test_cli_progress_throttled(capsys):
+    agent.progress_reset(total=72)
+    for done in range(1, 73):
+        agent.progress_event("patrol", f"Checked source {done}",
+                             sources_done=done)
+    agent.progress_event("verify", "Verifier checking official pages")
+    out = capsys.readouterr().out
+    lines = [l for l in out.splitlines() if l.startswith("[patrol]")]
+    # Stage change + every-10 milestones + final + verify: far from 72.
+    assert 5 <= len(lines) <= 12
+    assert "(72/72 sources)" in out and "verify" in out
+    agent.progress_finish("done")

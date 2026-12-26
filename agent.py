@@ -216,7 +216,11 @@ _progress = {"stage": "idle", "crew": None, "running": False,
              "started_at": None, "finished_at": None}
 
 
+_cli_progress = {"stage": None, "printed_done": -1}
+
+
 def progress_reset(total=0):
+    _cli_progress.update({"stage": None, "printed_done": -1})
     with _progress_lock:
         _progress.update({"stage": "patrol", "crew": STAGE_CREW["patrol"],
                           "running": True, "sources_done": 0,
@@ -231,9 +235,23 @@ def progress_event(stage, message, sources_done=None):
         _progress["crew"] = STAGE_CREW.get(stage)
         if sources_done is not None:
             _progress["sources_done"] = sources_done
+        total = _progress["sources_total"]
+        done = _progress["sources_done"]
         _progress["events"] = (_progress["events"] + [{
             "ts": now_cst().isoformat(timespec="seconds"),
             "stage": stage, "message": str(message)[:220]}])[-80:]
+    # CLI progress, throttled: stage changes and every 10 sources, so a
+    # six-minute patrol never looks hung from the terminal either.
+    stage_changed = stage != _cli_progress["stage"]
+    milestone = (sources_done is not None and total
+                 and (done % 10 == 0 or done == total)
+                 and done != _cli_progress["printed_done"])
+    if stage_changed or milestone:
+        _cli_progress["stage"] = stage
+        if sources_done is not None:
+            _cli_progress["printed_done"] = done
+        suffix = f" ({done}/{total} sources)" if total else ""
+        print(f"[patrol] {stage}: {message}{suffix}", flush=True)
 
 
 def progress_finish(stage="done"):
@@ -644,7 +662,10 @@ def score(item, layer, source="", adjustments=None, profile=None):
 
 # ---------------- Owner profile: personalization ----------------
 DEFAULT_PROFILE = {"region": "global", "accept_card": True,
-                   "interests": [], "min_score": 14}
+                   "interests": [], "min_score": 14,
+                   "bounties": True, "languages": []}
+PROFILE_LANGUAGES = ["Python", "TypeScript", "JavaScript", "Rust", "Go",
+                     "Java", "C++", "Solidity", "Ruby", "PHP"]
 INTEREST_KEYWORDS = {
     "credits": ["credit", "额度", "赠送", "$"],
     "tokens": ["token", "tokens"],
@@ -671,6 +692,11 @@ def normalize_profile(profile):
         ms = profile.get("min_score")
         if isinstance(ms, (int, float)) and 0 <= ms <= 30:
             p["min_score"] = ms
+        if isinstance(profile.get("bounties"), bool):
+            p["bounties"] = profile["bounties"]
+        if isinstance(profile.get("languages"), list):
+            p["languages"] = [l for l in profile["languages"]
+                              if l in PROFILE_LANGUAGES][:6]
     return p
 
 
@@ -1252,7 +1278,7 @@ def _signal_chips(c):
 
 def build_brief(candidates, health, verified_text, top, reflection=None,
                 verified_error=None, owner_commands=None, changes=None,
-                brain=None, memory=None):
+                brain=None, memory=None, bounties=None, bounty_meta=None):
     date = now_cst().strftime("%Y-%m-%d")
     ok_n = sum(1 for h in health if h["ok"])
     dl = deadlines()
@@ -1307,6 +1333,34 @@ def build_brief(candidates, health, verified_text, top, reflection=None,
         parts += ["", "## 14-19 pts (titles only)"] + \
                  [f"- [{c['total']} pts] {c['title'][:90]} {c['url']} ({_signal_chips(c)})"
                   for c in mid]
+    if bounty_meta and bounty_meta.get("enabled"):
+        parts += ["", "## Bounties worth a look",
+                  "_Free resources first; paid bounties on the side. Amounts "
+                  "are aggregator-reported leads "
+                  f"({bounty_meta.get('feed') or 'feed unavailable'}), not "
+                  "official fact — always re-check the original issue._"]
+        if bounties:
+            for b in bounties:
+                v = b.get("verification") or {}
+                badge = (f"issue {v['state']} (connector-checked)"
+                         if v.get("verified") else "unverified")
+                meta_bits = [f"${b['amount_usd']:,.0f}"]
+                if b.get("repo"):
+                    meta_bits.append(b["repo"])
+                if b.get("language"):
+                    meta_bits.append(b["language"])
+                meta_bits.append(
+                    f"{b.get('attempts') or 0} attempt(s), "
+                    f"{b.get('open_prs') or 0} open PR(s)")
+                if b.get("age_days") is not None:
+                    meta_bits.append(f"{b['age_days']}d old")
+                parts.append(
+                    f"- [{b['total']} pts] **{' · '.join(meta_bits)}** — "
+                    f"[{b['title'][:90]}]({b['url']}) · {badge}"
+                    + (" · NEW" if b.get("is_new") else ""))
+                parts.append(f"  {b.get('why_for_you') or ''}")
+        else:
+            parts.append("- Nothing worth a look tonight. No filler.")
     if changes:
         parts += ["", "## What changed"]
         for ch in changes:
@@ -1878,6 +1932,284 @@ def build_ics(deadline_rows=None, saved=None):
     return "\r\n".join(lines) + "\r\n"
 
 
+# ---------------- Bounty side-patrol: paid work, lightly ----------------
+# Free resources stay the main patrol; this is a side layer. The feed is a
+# third-party aggregator — leads only, never official fact. Amounts are
+# labelled as feed-reported and every row links back to the original issue;
+# top rows are re-checked through the GitHub connector (still open? how
+# crowded?) before they are recommended.
+BOUNTY_FEEDS = [
+    ("dailybugbounties", os.environ.get(
+        "BOUNTY_FEED_URL",
+        "https://raw.githubusercontent.com/krishi-shah/dailybugbounties"
+        "/main/data/bounties.json")),
+    ("agent-bounty-feed", os.environ.get(
+        "BOUNTY_FEED_FALLBACK_URL",
+        "https://agent-bounty-feed.dailydollar.workers.dev/earn-now")),
+]
+# Requirements that make a bounty a trap rather than work: flagged loudly
+# and scored down, never silently recommended.
+BOUNTY_RISK_WORDS = {
+    "kyc": ["kyc", "identity verification", "实名"],
+    "stake": ["stake", "bond", "质押", "保证金"],
+    "wallet": ["wallet_evm", "wallet", "钱包"],
+    "spammy": ["刷量", "刷单", "bulk", "mass dm", "followers"],
+}
+
+
+def _bounty_age_days(created):
+    when = parse_when(created)
+    if not when:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0, round((datetime.now(timezone.utc) - when)
+                        .total_seconds() / 86400, 1))
+
+
+def _bounty_warnings(b):
+    """Pitfall flags from feed fields + title/requirements text."""
+    text = " ".join([b.get("title") or "", b.get("payout") or ""]
+                    + [str(r) for r in b.get("requires") or []]).lower()
+    out = []
+    if b.get("kyc"):
+        out.append("kyc")
+    for name, words in BOUNTY_RISK_WORDS.items():
+        if name not in out and any(w in text for w in words):
+            out.append(name)
+    if b.get("locked"):
+        out.append("locked")
+    if b.get("crowded") or (b.get("attempts") or 0) >= 5 \
+            or (b.get("open_prs") or 0) >= 3:
+        out.append("crowded")
+    if b.get("payout") == "maintainer" and not b.get("verified_payer"):
+        out.append("payout_unverified")
+    if "proposal" in (b.get("title") or "").lower() \
+            or (b.get("title") or "").lower().startswith("asking:"):
+        # A proposal is a request for funding, not funded work yet.
+        out.append("proposal_only")
+    return out
+
+
+def parse_bounty_feed(body, feed_name=""):
+    """Normalize either aggregator shape into bounty rows. Unknown or
+    malformed rows are dropped, never guessed at."""
+    try:
+        data = json.loads(body)
+    except Exception:
+        return []
+    rows = []
+    if isinstance(data, dict) and isinstance(data.get("bounties"), list):
+        for r in data["bounties"]:  # dailybugbounties shape
+            if not isinstance(r, dict) or r.get("kind") == "security":
+                continue
+            url = r.get("url") or r.get("link") or ""
+            amount = r.get("amount_usd")
+            if not url or not isinstance(amount, (int, float)):
+                continue
+            rows.append({
+                "title": str(r.get("title") or "")[:220], "url": url,
+                "repo": r.get("repo_full") or r.get("repo") or "",
+                "language": r.get("language") or (r.get("languages") or [None])[0],
+                "amount_usd": float(amount),
+                "attempts": r.get("attempts") or 0,
+                "open_prs": r.get("open_prs") or 0,
+                "comments": r.get("comments") or 0,
+                "stars": r.get("stars"),
+                "age_days": _bounty_age_days(r.get("created_at")),
+                "platform": ", ".join(r.get("sources") or []) or "github",
+                "payout": r.get("payout"), "kyc": r.get("kyc"),
+                "verified_payer": bool(r.get("verified_payer")),
+                "crowded": bool(r.get("crowded")),
+                "locked": bool(r.get("locked")),
+                "requires": [], "feed": feed_name})
+    elif isinstance(data, dict) and isinstance(data.get("items"), list):
+        for r in data["items"]:  # agent-bounty-feed earn-now shape
+            if not isinstance(r, dict):
+                continue
+            url = r.get("url") or ""
+            amount = r.get("est_usd")
+            if not url or not isinstance(amount, (int, float)):
+                continue
+            rows.append({
+                "title": str(r.get("title") or "")[:220], "url": url,
+                "repo": "", "language": None,
+                "amount_usd": float(amount),
+                "attempts": 0, "open_prs": 0, "comments": 0,
+                "stars": None, "age_days": None,
+                "platform": r.get("source") or "board",
+                "payout": None, "kyc": None, "verified_payer": False,
+                "crowded": False, "locked": False,
+                "requires": [str(x) for x in r.get("requires") or []],
+                "feed": feed_name})
+    for b in rows:
+        b["warnings"] = _bounty_warnings(b)
+        b["fp"] = fingerprint({"title": b["title"], "url": b["url"]})
+    return rows
+
+
+def score_bounty(b, profile=None):
+    """Six dimensions, bounty-flavoured: value (amount), timeliness (age),
+    threshold (competition + requirements), credibility (platform/payer/
+    repo), risk (pitfall flags), novelty (freshness). 0-5 each, 30 total."""
+    p = normalize_profile(profile)
+    amount = b.get("amount_usd") or 0
+    value = min(5.0, 0.8 + math.log10(amount + 1) * 1.55) if amount else 0.5
+    age = b.get("age_days")
+    timeliness = 5.0 if age is not None and age <= 1 else \
+        4.0 if age is not None and age <= 7 else \
+        2.5 if age is not None and age <= 30 else \
+        1.0 if age is not None else 2.5
+    competition = (b.get("attempts") or 0) + 2 * (b.get("open_prs") or 0)
+    threshold = 5.0 if competition == 0 else 4.0 if competition <= 2 else \
+        2.5 if competition <= 6 else 1.0
+    if b.get("requires"):
+        threshold = max(0.5, threshold - 0.5 * len(b["requires"]))
+    credibility = 2.5
+    if b.get("verified_payer"):
+        credibility += 1.5
+    if b.get("payout") and b["payout"] != "maintainer":
+        credibility += 1.0
+    if b.get("platform") == "title":
+        credibility -= 0.5  # amount parsed from the title, nothing escrowed
+    if "proposal_only" in (b.get("warnings") or []):
+        credibility -= 0.5
+    if (b.get("stars") or 0) >= 1000:
+        credibility += 0.5
+    credibility = min(5.0, credibility)
+    warnings = b.get("warnings") or []
+    risk = 4.5
+    for w in warnings:
+        risk -= {"kyc": 1.5, "stake": 2.0, "spammy": 2.5, "wallet": 0.5,
+                 "locked": 1.5, "crowded": 1.0, "proposal_only": 1.0,
+                 "payout_unverified": 1.0}.get(w, 0.5)
+    risk = max(0.5, risk)
+    novelty = 4.5 if age is not None and age <= 2 else \
+        3.0 if age is not None and age <= 14 else 1.5 if age is not None else 2.5
+    dims = {"value": round(value, 1), "timeliness": timeliness,
+            "threshold": round(threshold, 1),
+            "credibility": round(credibility, 1),
+            "risk": round(risk, 1), "novelty": novelty}
+    total = round(sum(dims.values()), 1)
+    why = []
+    if competition == 0:
+        why.append("nobody has attempted it yet")
+    if age is not None and age <= 2:
+        why.append("posted in the last two days")
+    if b.get("language") and b["language"] in p["languages"]:
+        total = round(min(30, total + 1.5), 1)
+        why.append(f"in {b['language']}, one of your languages")
+    elif b.get("language") and p["languages"]:
+        total = round(max(0, total - 1.0), 1)
+        why.append(f"{b['language']}, outside your listed languages")
+    if "proposal_only" in warnings:
+        # Fresh and uncontested, but unfunded until a maintainer confirms:
+        # it may fill the list, never lead it over real funded work.
+        total = min(total, 21.0)
+    if age is not None and age > 365:
+        total = min(total, 18.0)  # a year-old bounty is probably abandoned
+    elif age is not None and age > 180:
+        total = min(total, 20.0)
+    if age is None:
+        total = min(total, 22.0)  # no date, no trust in the headline amount
+    if warnings:
+        why.append("pitfalls: " + ", ".join(
+            w.replace("_", " ") for w in warnings))
+    if not why:
+        why.append("cleared the bounty sieve on amount and competition")
+    return {"dims": dims, "total": total, "competition": competition,
+            "why_for_you": "; ".join(why[:3]) + "."}
+
+
+_GITHUB_ISSUE_RE = re.compile(
+    r"github\.com/([^/]+)/([^/]+)/issues/(\d+)")
+
+
+def verify_bounty_github(b, get_fn=None):
+    """Re-check the original issue through the GitHub connector: still
+    open, comment count. Any failure degrades to unverified, never raises
+    and never invents a state."""
+    m = _GITHUB_ISSUE_RE.search(b.get("url") or "")
+    if not m:
+        return {"verified": False, "state": None,
+                "note": "not a GitHub issue — check the board page"}
+    get = get_fn or _github_get
+    try:
+        issue = get(f"/repos/{m.group(1)}/{m.group(2)}/issues/{m.group(3)}")
+    except Exception as e:
+        return {"verified": False, "state": None,
+                "note": f"connector check unavailable ({str(e)[:80]})"}
+    if not isinstance(issue, dict) or "state" not in issue:
+        return {"verified": False, "state": None,
+                "note": "connector returned no issue state"}
+    return {"verified": True, "state": issue.get("state"),
+            "comments": issue.get("comments"),
+            "updated_at": issue.get("updated_at"),
+            "note": "issue state re-checked via GitHub connector"}
+
+
+def patrol_bounties(seen, profile=None, fetch_fn=None, verify=True,
+                    get_fn=None, limit=6):
+    """One bounty side-patrol. Returns (top_rows, meta). Feed amounts are
+    aggregator-reported leads; `seen` marks first sightings (NEW badge)
+    but current bounties stay listed while they are still worth a look."""
+    fetch_one = fetch_fn or (lambda u: fetch(u, timeout=20, retries=1))
+    rows, meta = [], {"feed": None, "feed_ok": False, "scanned": 0,
+                      "new": 0, "enabled": True}
+    for name, url in BOUNTY_FEEDS:
+        try:
+            status, body, _ms, _att = fetch_one(url)
+        except Exception:
+            continue
+        if status != 200:
+            continue
+        rows = parse_bounty_feed(body, feed_name=name)
+        if rows:
+            meta.update({"feed": name, "feed_ok": True})
+            break
+    meta["scanned"] = len(rows)
+    # Dedupe by canonical URL, keep the richest row; drop red-line traps.
+    by_url = {}
+    for b in rows:
+        if any(w in b["title"].lower() for w in REDLINE):
+            continue
+        if (b.get("amount_usd") or 0) < 10:
+            continue
+        key = canonical_url(b["url"])
+        if key not in by_url or b["amount_usd"] > by_url[key]["amount_usd"]:
+            by_url[key] = b
+    scored = []
+    for b in by_url.values():
+        s = score_bounty(b, profile=profile)
+        b = {**b, **s, "is_new": b["fp"] not in seen}
+        seen.add(b["fp"])
+        scored.append(b)
+    scored.sort(key=lambda b: (-b["total"], -(b.get("amount_usd") or 0),
+                               b.get("age_days") if b.get("age_days")
+                               is not None else 999))
+    # At most 2 per repo, so one board cannot flood the side-patrol.
+    top, per_repo = [], {}
+    for b in scored:
+        repo = b.get("repo") or b.get("platform") or ""
+        if per_repo.get(repo, 0) >= 2:
+            continue
+        per_repo[repo] = per_repo.get(repo, 0) + 1
+        top.append(b)
+        if len(top) >= limit:
+            break
+    meta["new"] = sum(1 for b in top if b["is_new"])
+    for b in top:
+        b["verification"] = verify_bounty_github(b, get_fn=get_fn) \
+            if verify else {"verified": False, "state": None,
+                            "note": "dry-run — connector check skipped"}
+        if b["verification"].get("state") == "closed":
+            b["warnings"] = (b.get("warnings") or []) + ["closed"]
+    # A closed issue is not worth a look, however well it scored.
+    top = [b for b in top
+           if (b.get("verification") or {}).get("state") != "closed"]
+    return top, meta
+
+
 # ---------------- Ask Shepherd ----------------
 def _ask_context(state):
     cands = (state.get("candidates") or [])[:12]
@@ -1897,7 +2229,22 @@ def _ask_context(state):
             "deadlines": state.get("deadlines") or [],
             "source_health": state.get("source_health") or {},
             "reflection_notes": (state.get("reflection") or {}).get("notes") or [],
-            "saved_finds": state.get("saved_finds") or []}
+            "saved_finds": state.get("saved_finds") or [],
+            "bounties": [{"score": b.get("total"),
+                          "amount_usd": b.get("amount_usd"),
+                          "title": (b.get("title") or "")[:120],
+                          "repo": b.get("repo"), "language": b.get("language"),
+                          "attempts": b.get("attempts"),
+                          "open_prs": b.get("open_prs"),
+                          "age_days": b.get("age_days"),
+                          "warnings": b.get("warnings") or [],
+                          "verified": bool((b.get("verification") or {})
+                                           .get("verified")),
+                          "issue_state": (b.get("verification") or {})
+                          .get("state"),
+                          "url": b.get("url")}
+                         for b in (state.get("bounties") or [])[:6]],
+            "bounty_meta": state.get("bounty_meta") or {}}
 
 
 def _ask_local(question, ctx):
@@ -1919,6 +2266,29 @@ def _ask_local(question, ctx):
         return ("What I have learned from owner verdicts:\n"
                 + "\n".join(f"- {n}" for n in notes)) if notes else \
             "No verdicts yet — mark finds Useful / Not useful and I recalibrate."
+    if any(w in q for w in ["bount", "paid work", "earn", "gig"]):
+        rows = ctx.get("bounties") or []
+        if not rows:
+            if (ctx.get("bounty_meta") or {}).get("enabled") is False:
+                return ("Bounty side-patrol is off in your profile — "
+                        "turn it on and I will keep an eye out.")
+            return ("No bounties worth a look on the last patrol. "
+                    "Amounts are aggregator-reported leads either way; "
+                    "the original issue is the source of truth.")
+        lines = []
+        for b in rows[:5]:
+            bits = [f"${b['amount_usd']:,.0f}"]
+            if b.get("repo"):
+                bits.append(b["repo"])
+            if b.get("language"):
+                bits.append(b["language"])
+            bits.append(f"{b.get('attempts') or 0} attempt(s)")
+            badge = (f"issue {b['issue_state']}, connector-checked"
+                     if b.get("verified") else "unverified")
+            lines.append(f"- [{b['score']} pts] {' · '.join(bits)} — "
+                         f"{b['title']} ({badge}) {b['url']}")
+        return ("Bounties worth a look (amounts are feed-reported leads, "
+                "re-check the original issue):\n" + "\n".join(lines))
     if any(w in q for w in ["saved", "watchlist", "tracking"]):
         saved = ctx["saved_finds"]
         if not saved:
@@ -2020,7 +2390,6 @@ def run_once(dry_run=False, no_issue=False):
     profile = load_profile()
     candidates, health = patrol(seen, adjustments=reflection["adjustments"],
                                 profile=profile)
-    save_seen(seen)
     dismissed = load_dismissed()
     if dismissed:
         candidates = [c for c in candidates if c.get("fp") not in dismissed]
@@ -2062,12 +2431,31 @@ def run_once(dry_run=False, no_issue=False):
             memory_info = memory_upsert(candidates[:20])
         except Exception as e:
             errors.append(f"memory failed: {str(e)[:160]}")
+    # Bounty side-patrol: paid work on the side, free resources first.
+    # Profile switch off = no fetch, no section, no dashboard panel.
+    bounties, bounty_meta = [], {"enabled": bool(profile.get("bounties")),
+                                 "feed": None, "feed_ok": False,
+                                 "scanned": 0, "new": 0}
+    if profile.get("bounties"):
+        progress_event("prescreen",
+                       "Gold Sieve glancing at the bounty boards")
+        try:
+            bounties, bounty_meta = patrol_bounties(
+                seen, profile=profile, verify=not dry_run)
+            log("bounty_patrol", feed=bounty_meta.get("feed"),
+                scanned=bounty_meta.get("scanned"),
+                shown=len(bounties), new=bounty_meta.get("new"))
+        except Exception as e:
+            errors.append(f"bounty patrol failed: {str(e)[:160]}")
+            log("bounty_patrol_failed", error=str(e)[:300])
+    save_seen(seen)
     progress_event("brief", "Morning Brief compiling tonight's brief")
     brief = build_brief(candidates, health, verified_text, top,
                         reflection=reflection, verified_error=verified_error,
                         owner_commands=owner_commands,
                         changes=watch_changes, brain=brain_status(),
-                        memory=memory_info)
+                        memory=memory_info, bounties=bounties,
+                        bounty_meta=bounty_meta)
     date = now_cst().strftime("%Y-%m-%d")
     (DATA / f"brief-{date}.md").write_text(brief, encoding="utf-8")
     history_before = load_history()
@@ -2083,6 +2471,8 @@ def run_once(dry_run=False, no_issue=False):
                   "expiring_soon": sum(1 for d in deadlines()
                                        if 0 <= d["days_left"] <= 7)},
         "candidates": candidates[:30],
+        "bounties": bounties,
+        "bounty_meta": bounty_meta,
         "health": health,
         "deadlines": [{**d,
                        "watch_status": (watch_snapshot.get(d["url"]) or {})
@@ -2209,7 +2599,46 @@ def demo_state():
                "ms": 140 + (i * 37) % 420}
               for i, (n, l, _, _) in enumerate(SOURCES)]
     top = [c for c in candidates if c["total"] >= 20]
-    brief = build_brief(candidates, health, None, top)
+    # Labelled demo bounties (fictional repos, same shape as a real round).
+    demo_bounties = []
+    for raw in [
+            {"title": "Add retry cookbook example with exponential backoff",
+             "url": "https://example.com/bounties/1",
+             "repo": "northwind/httpkit", "language": "Python",
+             "amount_usd": 250.0, "attempts": 0, "open_prs": 0,
+             "comments": 3, "stars": 4200, "age_days": 1.0,
+             "platform": "algora", "payout": "algora", "kyc": None,
+             "verified_payer": True, "crowded": False, "locked": False,
+             "requires": [], "feed": "demo"},
+            {"title": "TypeScript SDK: stream large uploads in chunks",
+             "url": "https://example.com/bounties/2",
+             "repo": "harbor/db-js", "language": "TypeScript",
+             "amount_usd": 500.0, "attempts": 2, "open_prs": 1,
+             "comments": 9, "stars": 1800, "age_days": 4.0,
+             "platform": "opire", "payout": "opire", "kyc": None,
+             "verified_payer": False, "crowded": False, "locked": False,
+             "requires": [], "feed": "demo"},
+            {"title": "Rust parser: handle nested tables without panicking",
+             "url": "https://example.com/bounties/3",
+             "repo": "pixelforge/markdown-rs", "language": "Rust",
+             "amount_usd": 120.0, "attempts": 0, "open_prs": 0,
+             "comments": 1, "stars": 640, "age_days": 0.5,
+             "platform": "title", "payout": "maintainer", "kyc": None,
+             "verified_payer": False, "crowded": False, "locked": False,
+             "requires": [], "feed": "demo"}]:
+        raw["warnings"] = _bounty_warnings(raw)
+        raw["fp"] = fingerprint(raw)
+        demo_bounties.append({**raw, **score_bounty(raw), "is_new": True,
+                              "verification": {
+                                  "verified": True, "state": "open",
+                                  "comments": raw["comments"],
+                                  "note": "demo sample — connector-checked "
+                                          "shape, fictional repo"}})
+    demo_bounties.sort(key=lambda b: -b["total"])
+    demo_bounty_meta = {"enabled": True, "feed": "demo", "feed_ok": True,
+                        "scanned": 153, "new": 3}
+    brief = build_brief(candidates, health, None, top,
+                        bounties=demo_bounties, bounty_meta=demo_bounty_meta)
     return {"demo": True, "updated_at": now_cst().isoformat(timespec="seconds"),
             "employees": workload_stats(candidates, health, top, []),
             "stats": {"sources": len(health),
@@ -2220,6 +2649,7 @@ def demo_state():
                       "expiring_soon": sum(1 for d in deadlines()
                                            if 0 <= d["days_left"] <= 7)},
             "candidates": candidates, "health": health,
+            "bounties": demo_bounties, "bounty_meta": demo_bounty_meta,
             "deadlines": deadlines(), "alerts": deadline_alerts(),
             "source_health": source_health_summary(health, []),
             "history": [{"date": f"2026-12-{d}", "candidates": n, "top": t}

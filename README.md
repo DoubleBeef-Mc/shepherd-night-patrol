@@ -17,6 +17,8 @@ Every day it patrols official vendor announcement sources and curated picks
 for free AI resources, pre-screens them with a six-dimension score, verifies
 against official terms, compiles a brief and opens a GitHub issue — while
 also watching quota deadlines that are about to expire.
+Free resources first, paid bounties on the side: a light side-patrol also
+scans paid GitHub bounties and flags the few worth a look.
 The owner makes the final call; the agent only collects and organizes,
 never auto-publishes.
 
@@ -103,6 +105,21 @@ respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full
   evergreen marketing catalogue copy (homepage cards ending in
   查看详情, solution shelves) and offer-free engineering blogs cap at
   19. Verification takes at most 2 finds per vendor.
+- **Bounty side-patrol** — free resources first, paid bounties on the
+  side. Each round also scans a free bounty aggregator feed
+  (dailybugbounties primary, agent-bounty-feed earn-now as fallback;
+  both overridable by env). The aggregator is a lead source only:
+  amounts are labelled feed-reported, never official fact, and every
+  row links back to the original issue. Bounties get the same
+  six-dimension treatment (amount / age / competition / payer
+  credibility / pitfall risk / freshness, plus owner-language match);
+  KYC, stake/bond and spam-shaped requirements are flagged and scored
+  down, red-line content is dropped. The top rows are re-checked
+  through the GitHub connector — issue still open? — before they are
+  recommended; a closed issue is removed, and no gateway means an
+  honest "unverified" badge. First sightings carry a NEW badge via the
+  same seen-fingerprint store as finds. The owner profile can switch
+  the side-patrol off entirely.
 
 ## Dashboard extras
 
@@ -266,6 +283,7 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `PINECONE_INDEX` | `shepherd-night-patrol` | Pinecone index name (1024-dim, cosine, aws us-east-1) |
 | `PINECONE_INDEX_HOST` | unset | optional data-plane base override |
 | `PINECONE_NAMESPACE` / `PINECONE_EMBED_MODEL` | `night-patrol` / `multilingual-e5-large` | memory namespace / hosted embedding model |
+| `BOUNTY_FEED_URL` / `BOUNTY_FEED_FALLBACK_URL` | dailybugbounties JSON / earn-now | bounty aggregator feeds (leads only) |
 
 The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;
 the agent only counts down.
@@ -318,3 +336,12 @@ the agent only counts down.
   .ics deadline export, judge tour, Sweater Mode, OG/Twitter/favicon,
   LICENSE + architecture SVG + CI workflow, GitHub Pages static demo
   export. Unit tests 48/48.
+- Bounty side-patrol round (2026-12-26): light paid-bounty layer
+  (dailybugbounties feed primary, earn-now fallback; amounts labelled
+  aggregator-reported, original-issue links, KYC/stake/spam flags,
+  proposal-only and stale caps, per-repo cap, GitHub-connector issue
+  re-check with unverified degradation, profile switch + languages),
+  dashboard Bounties Worth a Look panel, brief section, Ask support,
+  throttled CLI patrol progress. Unit tests 57/57; real dry-run:
+  153 bounties scanned, top rows flagged honestly (fresh proposals
+  capped below funded work).
