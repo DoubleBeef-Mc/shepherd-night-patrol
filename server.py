@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""夜巡主屏服务：静态页 + /api/state（读 data/state.json）。
-Sprite 上 `python3 agent.py serve` 后，公开地址即主屏。"""
+"""Night-patrol dashboard server: static page + /api/state (reads data/state.json).
+Run `python3 agent.py serve` on the Sprite; the public URL is the dashboard."""
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,7 +35,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(port=8080):
-    print(f"夜巡主屏 http://0.0.0.0:{port}", flush=True)
+    print(f"Night Patrol dashboard http://0.0.0.0:{port}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>牧羊人夜巡 · Shepherd Night Patrol</title>
+<title>Shepherd Night Patrol</title>
 <style>
 :root{
   --bg:#070d1a; --bg2:#0b1426; --panel:#0e1a30; --line:#1d3a5f;
@@ -12,7 +12,7 @@
 }
 *{box-sizing:border-box;margin:0}
 body{background:radial-gradient(1200px 600px at 20% -10%,#12325e 0,var(--bg) 55%);
-  color:var(--text);font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
   min-height:100vh;padding:20px}
 header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
 .logo{font-size:34px}
@@ -73,41 +73,41 @@ footer a{color:var(--cyan)}
 <body>
 <header>
   <div class="logo">🐑</div>
-  <h1>牧羊人夜巡<span class="en">SHEPHERD NIGHT PATROL · ON A FLY SPRITE</span></h1>
-  <div class="status" id="status">夜巡中</div>
+  <h1>Shepherd Night Patrol<span class="en">ON A FLY SPRITE</span></h1>
+  <div class="status" id="status">On patrol</div>
 </header>
 
 <div class="grid">
   <section class="panel">
-    <h2>巡源地图</h2>
+    <h2>Patrol Map</h2>
     <div class="map" id="map">
       <div class="moon"></div><div class="hill"></div>
       <div class="shepherd">🧙</div>
-      <div class="legend">金点 新发现 · 红点 快过期 · 青点 已核验源</div>
+      <div class="legend">Gold: new finds · Red: expiring soon · Cyan: verified sources</div>
     </div>
-    <h2 style="margin-top:16px">今日新发现</h2>
-    <div id="cands">巡逻中…</div>
+    <h2 style="margin-top:16px">Today's New Finds</h2>
+    <div id="cands">Patrolling…</div>
   </section>
 
   <div>
     <div class="cards">
-      <div class="card gold"><b id="n-top">–</b><span>新发现 ≥20分</span></div>
-      <div class="card red"><b id="n-exp">–</b><span>7天内快过期</span></div>
-      <div class="card cyan"><b id="n-src">–</b><span>已核验源</span></div>
+      <div class="card gold"><b id="n-top">–</b><span>New finds 20+ pts</span></div>
+      <div class="card red"><b id="n-exp">–</b><span>Expiring in 7 days</span></div>
+      <div class="card cyan"><b id="n-src">–</b><span>Sources up</span></div>
     </div>
     <section class="panel">
-      <h2>夜巡员工派发</h2>
+      <h2>Night Crew</h2>
       <div id="emps"></div>
     </section>
     <section class="panel" style="margin-top:16px">
-      <h2>截止倒计时</h2>
+      <h2>Deadline Countdown</h2>
       <div id="dls"></div>
     </section>
   </div>
 </div>
 
 <footer>
-  <span id="updated">数据更新：–</span>
+  <span id="updated">Updated: –</span>
   <span id="issue"></span>
   <span>Shepherd on a Sprite, guarding free AI resources while you sleep.</span>
 </footer>
@@ -121,32 +121,32 @@ async function load(){
   $("n-top").textContent=st.top??"–";
   $("n-exp").textContent=st.expiring_soon??"–";
   $("n-src").textContent=st.sources_ok?`${st.sources_ok}/${st.sources}`:"–";
-  $("updated").textContent="数据更新："+(s.updated_at||"尚未巡逻");
-  if(s.issue_url)$("issue").innerHTML=`简报 issue：<a href="${esc(s.issue_url)}" target="_blank">打开</a>`;
-  // 地图光点：源健康=青，新发现=金，快过期=红
+  $("updated").textContent="Updated: "+(s.updated_at||"not patrolled yet");
+  if(s.issue_url)$("issue").innerHTML=`Brief issue: <a href="${esc(s.issue_url)}" target="_blank">open</a>`;
+  // Map dots: source health=cyan, new finds=gold, expiring=red
   const map=$("map");map.querySelectorAll(".dot").forEach(d=>d.remove());
   const put=(cls,i,n)=>{const d=document.createElement("div");d.className="dot "+cls;
     d.style.left=(6+ (i*37)%88)+"%";d.style.top=(12+(i*53)%62)+"%";map.appendChild(d)};
   (s.health||[]).filter(h=>h.ok).forEach((h,i)=>put("cyan",i));
   (s.candidates||[]).filter(c=>c.total>=20).forEach((c,i)=>put("gold",i+3));
   (s.deadlines||[]).filter(d=>d.days_left>=0&&d.days_left<=7).forEach((d,i)=>put("red",i+7));
-  const icons={"巡逻":"🦉","初筛":"🪙","核验":"🔍","简报":"📰"};
+  const icons={"Patrol":"🦉","Pre-screen":"🪙","Verify":"🔍","Brief":"📰"};
   $("emps").innerHTML=(s.employees||[]).map(e=>`
     <div class="emp"><div class="avatar">${icons[e.role]||"🐑"}</div>
     <div><b>${esc(e.name)}</b><span class="role">${esc(e.role)}</span>
     <p>${esc(e.job)}</p>${(e.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}
-    </div></div>`).join("")||"员工待命";
+    </div></div>`).join("")||"Crew standing by";
   $("dls").innerHTML=(s.deadlines||[]).filter(d=>d.days_left>=-1).slice(0,8).map(d=>`
     <div class="dl"><div class="row"><a href="${esc(d.url)}" target="_blank">${esc(d.title)}</a>
-    <span class="days ${d.days_left<=3?"urgent":""}">${d.days_left<0?"已截止":"剩 "+d.days_left+" 天"}</span></div>
+    <span class="days ${d.days_left<=3?"urgent":""}">${d.days_left<0?"expired":d.days_left+" days left"}</span></div>
     <div class="bar"><i style="width:${Math.max(4,Math.min(100,100-d.days_left*7))}%"></i></div></div>`
-  ).join("")||"无";
+  ).join("")||"None";
   const top=(s.candidates||[]).filter(c=>c.total>=14).slice(0,10);
   $("cands").innerHTML=top.length?top.map(c=>`
-    <div class="cand"><span class="score">${c.total}分</span>
+    <div class="cand"><span class="score">${c.total} pts</span>
     <a href="${esc(c.url)}" target="_blank">${esc(c.title.slice(0,110))}</a>
     <div class="src">${esc(c.layer)} · ${esc(c.source)}</div></div>`).join("")
-    :"今日无 ≥14 分新增，不凑数。";
+    :"Nothing new scored 14+ today. No filler.";
 }
 load();setInterval(load,60000);
 </script>

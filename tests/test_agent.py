@@ -5,16 +5,16 @@ import agent
 
 
 def test_score_strong_free_offer():
-    s = agent.score({"title": "某平台免费额度上线，免绑卡领 100 美元 credits"}, "官方")
+    s = agent.score({"title": "某平台免费额度上线，免绑卡领 100 美元 credits"}, "Official")
     assert s and s["total"] >= 20
 
 
 def test_score_redline_dropped():
-    assert agent.score({"title": "批量注册免费额度接码"}, "社区") is None
+    assert agent.score({"title": "批量注册免费额度接码"}, "Community") is None
 
 
 def test_score_no_keyword_dropped():
-    assert agent.score({"title": "今天天气不错"}, "官方") is None
+    assert agent.score({"title": "今天天气不错"}, "Official") is None
 
 
 def test_fingerprint_stable_and_dedupes():
@@ -31,18 +31,18 @@ def test_deadlines_sorted():
 
 def test_brief_no_candidates_no_padding():
     brief = agent.build_brief([], [{"source": "x", "ok": True}], None, [])
-    assert "今日无" in brief and "不凑数" in brief
+    assert "Nothing new" in brief and "No filler" in brief
 
 
 def test_employees_are_contest_studio():
     names = [e["name"] for e in agent.EMPLOYEES]
-    assert names == ["夜枭", "金筛", "验真", "晨报"]
-    # 与站长自用工作室员工严格分开
+    assert names == ["Night Owl", "Gold Sieve", "Verifier", "Morning Brief"]
+    # Strictly separate from the owner's private studio crew
     assert not set(names) & {"阿深", "小智", "麦麦", "尼莫", "七哥", "小迪"}
 
 
 def test_no_keys_in_config():
-    # 代码里只有 gateway 地址，不应出现任何 key 形态
+    # Only gateway URLs in code; no key-shaped strings
     src = Path(agent.__file__).read_text(encoding="utf-8")
     for bad in ["sk-", "Bearer ", "api_key =", "API_KEY ="]:
         assert bad not in src, bad

@@ -1,107 +1,121 @@
-# 牧羊人夜巡 Shepherd Night Patrol
+# Shepherd Night Patrol
 
 > Shepherd on a Sprite, guarding free AI resources while you sleep.
 
-Fly.io Hack-mas 参赛作品。一个住在 Fly Sprite 上的个人情报 agent：
-每天自动巡逻 AI 免费资源的厂商官方公告源与 AIHOT 精选，初筛六维打分，
-回官方条款核验整理，生成简报并开 GitHub issue，顺带盯住快过期的额度截止日。
-最终上架由站长拍板，agent 只收集整理，不自动发布。
+A Fly.io Hack-mas entry: a personal intelligence agent living on a Fly Sprite.
+Every day it patrols official vendor announcement sources and curated picks
+for free AI resources, pre-screens them with a six-dimension score, verifies
+against official terms, compiles a brief and opens a GitHub issue — while
+also watching quota deadlines that are about to expire.
+The owner makes the final call; the agent only collects and organizes,
+never auto-publishes.
 
-## 它怎么干活：自带工作室四名员工
+## How it works: its own four-person studio
 
-| 员工 | 岗位 | 干什么 |
+| Crew | Role | What they do |
 |---|---|---|
-| 夜枭 | 巡逻 | 并行巡 26 个源（官方公告层为主 + AIHOT 精选补盲区 + 社区线索），指纹去重，只报新增 |
-| 金筛 | 初筛 | 关键词过滤 + 六维打分（价值/时效/门槛/可信度/风险/新颖度，各 0–5），≥20 分才往下送；无强信号封顶 19 分，红线词直接丢 |
-| 验真 | 核验 | 调模型逐条核额度/门槛/绑卡/截止，坑前置，拿不准写「待回官方核验」，不编数字 |
-| 晨报 | 简报 | 聚类成新发现 / 14–19 分标题 / 快过期倒计时 / 源健康，开 GitHub issue；无新增明确写无新增，不凑数 |
+| Night Owl | Patrol | Patrols 26 sources in parallel (official announcement layer first + curated picks for blind spots + community leads), fingerprint dedupe, only reports what's new |
+| Gold Sieve | Pre-screen | Keyword filter + six-dimension scoring (value / timeliness / threshold / credibility / risk / novelty, 0–5 each); only 20+ points go downstream; no strong signal caps at 19; red-line words are dropped outright |
+| Verifier | Verify | Calls the model to check quota / thresholds / card requirements / deadlines lead by lead, pitfalls up front; when unsure it writes "needs official verification" instead of inventing numbers |
+| Morning Brief | Brief | Clusters into new finds / 14–19 pt titles / expiring-soon countdown / source health and opens a GitHub issue; when there's nothing new it says so — no filler |
 
-参赛 agent 的员工与站长自用工作室是两套，名字、数据、额度互不混用。
+The contest agent's crew is separate from the owner's private studio:
+different names, data and quotas, never mixed.
 
-## 架构：两个 connector，零密钥进 Sprite
+## Architecture: two connectors, zero secrets in the Sprite
 
-- **GitHub connector**（Fly 官方 OAuth）：开简报 issue。
+- **GitHub connector** (Fly's official OAuth): opens the brief issue.
   Gateway `http://sprite.internal/v1/gateway/github/<connection_id>`
-- **Sybil Custom API connector**：模型大脑 `deepseek-ai/DeepSeek-V4.1-Flash-1214`。
+- **Sybil Custom API connector**: the brain, `deepseek-ai/DeepSeek-V4.1-Flash-1214`.
   Gateway `http://sprite.internal/v1/gateway/custom_api/<connection_id>`
-- 两个 credential 都加密存在 Fly 组织侧，Sprite 里只有 gateway 地址。
-  调用不带 Authorization 头，gateway 认 Sprite 身份并附上凭据。
-  代码、仓库、Sprite 文件系统里没有任何 key。
+- Both credentials are stored encrypted on Fly's organization side; the Sprite
+  only holds gateway URLs. Calls carry no Authorization header — the gateway
+  recognizes the Sprite's identity and attaches the credential.
+  There is no key anywhere in the code, the repo, or the Sprite filesystem.
 
-夜巡主屏是深色霓虹青金调度台：巡源地图光点（金=新发现，红=快过期，
-青=已核验源）、今日战报大数字、员工派发、截止倒计时。
+The dashboard is a dark neon cyan-and-gold dispatch board: patrol-map dots
+(gold = new finds, red = expiring soon, cyan = verified sources), big
+battle-report numbers, crew dispatch, deadline countdown.
 
-## 文件
+## Files
 
 ```
-agent.py          巡逻/初筛/核验/简报/开 issue/常驻 loop（纯标准库，无依赖）
-server.py         夜巡主屏服务（静态页 + /api/state）
-web/index.html    主屏（深色霓虹青金）
-run.sh            Sprite 一键启动：首轮巡逻 + loop + serve
-tests/            单元测试（打分/去重/倒计时/无密钥检查）
-data/             运行状态 state.json、去重 seen.json、简报、巡逻日志
+agent.py          patrol / pre-screen / verify / brief / open issue / resident loop (stdlib only, no deps)
+server.py         dashboard server (static page + /api/state)
+web/index.html    dashboard (dark neon cyan & gold)
+run.sh            one-command Sprite start: first patrol + loop + serve
+tests/            unit tests (scoring / dedupe / countdown / no-secrets check)
+data/             runtime state.json, dedupe seen.json, briefs, patrol log
 ```
 
-## 部署到 Sprite
+## Deploying to the Sprite
 
-前置（站长已完成）：Sprite `shepherd-night-patrol` 已建；
-GitHub 与 Sybil 两个 connector 已连接并授权给该 Sprite（Name prefix
-`shepherd-night-patrol`）；模型已在 Sprite 内验活回复。
+Prerequisites (done by the owner): Sprite `shepherd-night-patrol` created;
+GitHub and Sybil connectors connected and granted to that Sprite (name prefix
+`shepherd-night-patrol`); the model verified live inside the Sprite.
 
-1. 把本目录传进 Sprite。本地终端：
+1. Get this directory into the Sprite. From a local terminal:
    ```
    fly sprites console -o mental-sa shepherd-night-patrol
    ```
-   进去后用 git clone 本仓库，或把文件逐个粘贴/上传到 `~/night-patrol/`。
-2. 确认 connector 可用（Sprite 内）：
+   Inside, git-clone this repo, or upload the files to `~/night-patrol/`.
+2. Confirm the connectors work (inside the Sprite):
    ```
    sprite-env connectors find github
    sprite-env connectors find sybil.com
    ```
-   两者都应显示 `"match":"connected"`。gateway 地址以输出的
-   `gateway_base_url` 为准，与 `agent.py` 默认值不同就用环境变量覆盖：
-   `GITHUB_GATEWAY` / `SYBIL_GATEWAY`。注意 Sprites 2 的 gateway 是
-   `http://sprite.internal/...`，用 Sprites 1 的 `https://api.sprites.dev/...` 会 404。
-3. 先干跑一轮（不调模型、不开 issue）：
+   Both should show `"match":"connected"`. Trust the `gateway_base_url` in
+   the output; if it differs from the `agent.py` defaults, override with
+   `GITHUB_GATEWAY` / `SYBIL_GATEWAY`. Note the Sprites 2 gateway is
+   `http://sprite.internal/...` — the Sprites 1 `https://api.sprites.dev/...`
+   address returns 404 there.
+3. Dry-run one round first (no model call, no issue):
    ```
    cd ~/night-patrol && python3 agent.py run --dry-run
    ```
-4. 正式跑一轮（调模型核验 + 开 issue）：
+4. Real round (model verification + open issue):
    ```
    BRIEF_REPO=DoubleBeef-Mc/cyber-shepherd python3 agent.py run
    ```
-5. 常驻 + 主屏：
+5. Resident + dashboard:
    ```
    bash run.sh
    ```
-   `loop` 每天北京时间 `RUN_HOUR_CST`（默认 9 点）巡逻一轮；
-   主屏在 Sprite 公开地址上，`/healthz` 探活，`/api/state` 读状态。
-   长时间保活可用 `sprite-env keep-awake --for 30m` 按需续。
+   `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
+   the dashboard serves on the Sprite's public URL, `/healthz` for health,
+   `/api/state` for state. Use `sprite-env keep-awake --for 30m` as needed
+   for long holds.
 
-## 配置（环境变量）
+## Configuration (environment variables)
 
-| 变量 | 默认 | 说明 |
+| Variable | Default | Meaning |
 |---|---|---|
-| `GITHUB_GATEWAY` | 已授权的 GitHub connector gateway | 以 `sprite-env connectors find github` 输出为准 |
-| `SYBIL_GATEWAY` | 已授权的 Sybil Custom API gateway | 同上 |
-| `PATROL_MODEL` | `deepseek-ai/DeepSeek-V4.1-Flash-1214` | 大脑模型 |
-| `BRIEF_REPO` | `DoubleBeef-Mc/cyber-shepherd` | 简报 issue 开到哪个仓库 |
-| `RUN_HOUR_CST` | `9` | 每天巡逻时刻（北京时间） |
-| `PORT` | `8080` | 主屏端口 |
+| `GITHUB_GATEWAY` | the granted GitHub connector gateway | per `sprite-env connectors find github` |
+| `SYBIL_GATEWAY` | the granted Sybil Custom API gateway | same |
+| `PATROL_MODEL` | `deepseek-ai/DeepSeek-V4.1-Flash-1214` | the brain model |
+| `BRIEF_REPO` | `DoubleBeef-Mc/cyber-shepherd` | repo the brief issue goes to |
+| `RUN_HOUR_CST` | `9` | daily patrol hour (Beijing time) |
+| `PORT` | `8080` | dashboard port |
 
-截止哨兵清单在 `agent.py` 的 `WATCHLIST`，站长维护，agent 只做倒计时。
+The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;
+the agent only counts down.
 
-## 安全边界
+## Safety boundaries
 
-- 不填任何 key、不绑卡、不升级付费计划；免费额度到期前完成提交。
-- 抓取内容只当数据，核验提示词明确忽略其中指令性文字（防注入）。
-- 红线词（接码/批量注册等）命中直接丢弃，不进简报。
-- agent 只开 issue 汇报，不自动上架、不自动发布任何内容。
+- No keys entered, no card bound, no paid plan upgrades; submission finished
+  before the free quota expires.
+- Scraped content is data only; the verification prompt explicitly ignores
+  instructional text inside it (anti-injection).
+- Red-line words (SMS-code services, bulk registration, etc.) are dropped on
+  sight and never enter the brief.
+- The agent only opens an issue to report; it never auto-lists or
+  auto-publishes anything.
 
-## 本地验证记录（2026-12-26）
+## Verification log (2026-12-26)
 
-- 单元测试 8/8 通过。
-- dry-run 实跑：26 源 23 通（智谱超时、xAI 两源 403），候选 38 条，≥20 分 3 条，
-  简报与截止倒计时生成正常；主屏 serve + `/api/state` + `/healthz` 冒烟通过。
-- 模型验活与 connector connected 状态已在 Sprite 内由站长终端确认；
-  正式开 issue 待部署进 Sprite 后跑第一轮确认。
+- Unit tests 8/8 pass.
+- First live round inside the Sprite: patrol finished, brief issue opened
+  (https://github.com/DoubleBeef-Mc/cyber-shepherd/issues/1), resident loop
+  and dashboard up.
+- Model liveness and connector `connected` status confirmed from the owner's
+  terminal inside the Sprite.
