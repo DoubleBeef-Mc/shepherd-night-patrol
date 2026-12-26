@@ -51,10 +51,18 @@ different names, data and quotas, never mixed.
   `shepherd-night-patrol` (Starter plan, serverless AWS us-east-1) has an
   `embedding` dense-vector field (1024-dim, cosine) plus a full-text
   `title` field. Every find is embedded with Pinecone hosted inference
-  (`multilingual-e5-large`, 1024-dim, `/inference/embed`) and upserted as
-  a document by index name through the connector gateway
-  (`http://sprite.internal/v1/gateway/pinecone`, header
-  `X-Pinecone-Api-Version: 2026-10`, namespace `default`); Ask Shepherd
+  (`multilingual-e5-large`, 1024-dim, `/inference/embed` after the
+  gateway — path pending live verification, failure degrades to local
+  memory) and upserted as a document through the connector gateway at
+  `/indexes/shepherd-night-patrol/namespaces/__default__/documents/upsert`
+  (search likewise under `.../documents/search`; namespace travels in
+  the path, per the connector usage snippet). The gateway URL must carry
+  the connection-id suffix — the bare `.../gateway/pinecone` 404s
+  (verified on the Sprite); the id is not a secret, and re-creating the
+  connector means updating the suffix or overriding `PINECONE_GATEWAY`.
+  Gateway base `http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA`
+  with header
+  `X-Pinecone-Api-Version: 2026-10`, namespace `__default__`); Ask Shepherd
   retrieves past finds with a dense-vector `score_by` search and new
   finds that repeat an earlier story are flagged. The gateway counts as
   configured only when `PINECONE_GATEWAY` is set explicitly (the Sprite
@@ -258,7 +266,7 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 5. Resident + dashboard (set `PINECONE_GATEWAY` explicitly so semantic
    memory uses the Pinecone connector; keep the public patrol cooldown):
    ```
-   PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone PATROL_COOLDOWN_S=1800 bash run.sh
+   PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 bash run.sh
    ```
    `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
    the dashboard serves on the Sprite's URL, `/healthz` for health,
@@ -289,10 +297,10 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `OWNER_LOGIN` | `DoubleBeef-Mc` | whose brief-issue comments count as commands |
 | `ASK_COOLDOWN_S` / `ASK_GLOBAL_PER_MIN` | `10` / `20` | Ask Shepherd rate limits |
 | `FALLBACK_GATEWAY` / `FALLBACK_MODEL` | unset | fallback brain connector gateway + model (failover chain) |
-| `PINECONE_GATEWAY` | `http://sprite.internal/v1/gateway/pinecone` | Pinecone connector gateway base; only counts as configured when set explicitly, otherwise local TF-IDF memory |
+| `PINECONE_GATEWAY` | `http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA` | Pinecone connector gateway base; only counts as configured when set explicitly, otherwise local TF-IDF memory |
 | `PINECONE_INDEX` | `shepherd-night-patrol` | Pinecone index name (1024-dim, cosine, aws us-east-1) |
 | `PINECONE_INDEX_HOST` | unset | optional data-plane base override |
-| `PINECONE_NAMESPACE` / `PINECONE_EMBED_MODEL` | `default` / `multilingual-e5-large` | Documents API namespace / hosted embedding model |
+| `PINECONE_NAMESPACE` / `PINECONE_EMBED_MODEL` | `__default__` / `multilingual-e5-large` | Documents API namespace / hosted embedding model |
 | `BOUNTY_FEED_URL` / `BOUNTY_FEED_FALLBACK_URL` | dailybugbounties JSON / earn-now | bounty aggregator feeds (leads only) |
 
 The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;

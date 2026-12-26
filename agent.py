@@ -60,17 +60,22 @@ MODEL = os.environ.get("PATROL_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash-1214")
 FALLBACK_GATEWAY = os.environ.get("FALLBACK_GATEWAY", "")
 FALLBACK_MODEL = os.environ.get("FALLBACK_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash")
 # Pinecone semantic memory via its Sprites connector (partner connector).
-# The gateway base defaults to the connector address Fly publishes, but it
-# only counts as configured when PINECONE_GATEWAY is set explicitly in the
-# environment (as the Sprite start command does) — a local run must never
-# claim backend=pinecone just because the default string exists.
+# The gateway base MUST carry the connection-id suffix (verified on the
+# Sprite 2026-12-26: the bare .../gateway/pinecone 404s with "no pinecone
+# connection configured for this organization"; sprite-env connectors find
+# pinecone reports the suffixed gateway_base_url). The connection id is
+# not a secret; if the connector is ever re-created, update the suffix
+# here or override with PINECONE_GATEWAY. It only counts as configured
+# when PINECONE_GATEWAY is set explicitly in the environment (as the
+# Sprite start command does) — a local run must never claim
+# backend=pinecone just because the default string exists.
 # PINECONE_INDEX_HOST optionally overrides the data-plane base URL.
-_PINECONE_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/pinecone"
+_PINECONE_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA"
 PINECONE_GATEWAY = os.environ.get("PINECONE_GATEWAY",
                                   _PINECONE_DEFAULT_GATEWAY)
 PINECONE_INDEX_HOST = os.environ.get("PINECONE_INDEX_HOST", "")
 PINECONE_INDEX = os.environ.get("PINECONE_INDEX", "shepherd-night-patrol")
-PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "default")
+PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "__default__")
 PINECONE_EMBED_MODEL = os.environ.get("PINECONE_EMBED_MODEL", "multilingual-e5-large")
 # Which repo the brief issue goes to (owner/repo); override at deploy time
 BRIEF_REPO = os.environ.get("BRIEF_REPO", "DoubleBeef-Mc/cyber-shepherd")
@@ -1719,8 +1724,10 @@ def _local_memory_search(query, k=5):
 def _pinecone_post(path, payload, base=None, timeout=30, version="2026-10"):
     # Through the Sprites connector gateway: no token header, the gateway
     # injects the stored Pinecone key. Documents API, addressed by index
-    # name: /indexes/<name>/documents/upsert and .../documents/search,
-    # plus /inference/embed for hosted embeddings.
+    # name and namespace in the path (per the connector usage_snippet):
+    # /indexes/<name>/namespaces/<ns>/documents/{upsert,search}, plus
+    # /inference/embed for hosted embeddings (path not yet verified live;
+    # failure degrades to local TF-IDF memory).
     req = urllib.request.Request(
         (base or PINECONE_GATEWAY).rstrip("/") + path,
         data=json.dumps(payload).encode(),
@@ -1745,12 +1752,15 @@ def _pinecone_data_base():
 
 def _pinecone_search(query, k=5):
     vec = _pinecone_embed([query], input_type="query")[0]
-    data = _pinecone_post(f"/indexes/{PINECONE_INDEX}/documents/search", {
-        "score_by": [{"type": "dense_vector", "fields": ["embedding"],
-                      "values": vec}],
-        "top_k": k,
-        "include_fields": ["title", "summary_en", "url", "date", "fp"],
-        "namespace": PINECONE_NAMESPACE}, base=_pinecone_data_base())
+    # Namespace travels in the path only; no namespace field in the body.
+    data = _pinecone_post(
+        f"/indexes/{PINECONE_INDEX}/namespaces/{PINECONE_NAMESPACE}"
+        "/documents/search", {
+            "score_by": [{"type": "dense_vector", "fields": ["embedding"],
+                          "values": vec}],
+            "top_k": k,
+            "include_fields": ["title", "summary_en", "url", "date", "fp"]},
+        base=_pinecone_data_base())
     out = []
     for m in data.get("matches") or []:
         # Fields may come back flat on the match or nested under
@@ -1812,8 +1822,9 @@ def memory_upsert(candidates, date=None):
     if _pinecone_configured():
         try:
             vectors = _pinecone_embed([r["text"] for r in records])
-            _pinecone_post(f"/indexes/{PINECONE_INDEX}/documents/upsert", {
-                "namespace": PINECONE_NAMESPACE,
+            _pinecone_post(
+                f"/indexes/{PINECONE_INDEX}/namespaces/{PINECONE_NAMESPACE}"
+                "/documents/upsert", {
                 "documents": [{"_id": r["id"], "embedding": vec,
                                **{k: ("" if val is None else val)
                                   for k, val in r["meta"].items()}}
