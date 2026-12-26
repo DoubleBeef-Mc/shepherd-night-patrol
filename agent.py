@@ -60,12 +60,17 @@ MODEL = os.environ.get("PATROL_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash-1214")
 FALLBACK_GATEWAY = os.environ.get("FALLBACK_GATEWAY", "")
 FALLBACK_MODEL = os.environ.get("FALLBACK_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash")
 # Pinecone semantic memory via its Sprites connector (partner connector).
-# PINECONE_GATEWAY is the connector gateway base; the API key stays on Fly.
+# The gateway base defaults to the connector address Fly publishes, but it
+# only counts as configured when PINECONE_GATEWAY is set explicitly in the
+# environment (as the Sprite start command does) — a local run must never
+# claim backend=pinecone just because the default string exists.
 # PINECONE_INDEX_HOST optionally overrides the data-plane base URL.
-PINECONE_GATEWAY = os.environ.get("PINECONE_GATEWAY", "")
+_PINECONE_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/pinecone"
+PINECONE_GATEWAY = os.environ.get("PINECONE_GATEWAY",
+                                  _PINECONE_DEFAULT_GATEWAY)
 PINECONE_INDEX_HOST = os.environ.get("PINECONE_INDEX_HOST", "")
 PINECONE_INDEX = os.environ.get("PINECONE_INDEX", "shepherd-night-patrol")
-PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "night-patrol")
+PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "default")
 PINECONE_EMBED_MODEL = os.environ.get("PINECONE_EMBED_MODEL", "multilingual-e5-large")
 # Which repo the brief issue goes to (owner/repo); override at deploy time
 BRIEF_REPO = os.environ.get("BRIEF_REPO", "DoubleBeef-Mc/cyber-shepherd")
@@ -1637,13 +1642,20 @@ def fetch_and_apply_owner_commands(candidates, create_tracking=True):
 
 # ---------------- Semantic memory: Pinecone connector + local fallback ----
 # Partner connector: Pinecone. Finds are embedded (hosted inference,
-# multilingual-e5-large) and upserted through the Sprites connector
+# multilingual-e5-large) and upserted as documents (embedding field)
+# through the Sprites connector
 # gateway — the Pinecone API key never enters the Sprite. When Pinecone
 # is not configured or unreachable, a local TF-IDF cosine index over the
 # same records serves the identical interface, so memory never goes
 # missing; the dashboard labels which backend answered.
+def _pinecone_configured():
+    return bool(PINECONE_GATEWAY) and (
+        "PINECONE_GATEWAY" in os.environ
+        or PINECONE_GATEWAY != _PINECONE_DEFAULT_GATEWAY)
+
+
 def memory_backend():
-    return "pinecone" if PINECONE_GATEWAY else "local"
+    return "pinecone" if _pinecone_configured() else "local"
 
 
 def _tokens(text):
@@ -1705,16 +1717,15 @@ def _local_memory_search(query, k=5):
 
 
 def _pinecone_post(path, payload, base=None, timeout=30, version="2026-10"):
-    # Through the Sprites connector gateway: no Authorization header, the
-    # gateway injects the stored Pinecone key. Paths are index-name based
-    # (/indexes/<name>/vectors/upsert, /indexes/<name>/query) per the
-    # connector's by-name access; verify against `sprite-env connectors
-    # find pinecone` usage_snippet after authorizing.
+    # Through the Sprites connector gateway: no token header, the gateway
+    # injects the stored Pinecone key. Documents API, addressed by index
+    # name: /indexes/<name>/documents/upsert and .../documents/search,
+    # plus /inference/embed for hosted embeddings.
     req = urllib.request.Request(
         (base or PINECONE_GATEWAY).rstrip("/") + path,
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json",
-                 "X-Pinecone-API-Version": version})
+                 "X-Pinecone-Api-Version": version})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read() or b"{}")
 
@@ -1723,11 +1734,8 @@ def _pinecone_embed(texts, input_type="passage"):
     payload = {"model": PINECONE_EMBED_MODEL,
                "inputs": [{"text": t[:2000]} for t in texts],
                "parameters": {"input_type": input_type, "truncate": "END"}}
-    try:
-        data = _pinecone_post("/embed", payload)
-    except Exception:
-        # Connector path variants seen in the wild; try the inference prefix.
-        data = _pinecone_post("/inference/embed", payload)
+    # REST inputs are {"text": ...} objects (official Generate vectors API).
+    data = _pinecone_post("/inference/embed", payload)
     return [row["values"] for row in data.get("data") or []]
 
 
@@ -1737,16 +1745,29 @@ def _pinecone_data_base():
 
 def _pinecone_search(query, k=5):
     vec = _pinecone_embed([query], input_type="query")[0]
-    data = _pinecone_post(f"/indexes/{PINECONE_INDEX}/query", {
-        "vector": vec, "topK": k, "includeMetadata": True,
+    data = _pinecone_post(f"/indexes/{PINECONE_INDEX}/documents/search", {
+        "score_by": [{"type": "dense_vector", "fields": ["embedding"],
+                      "values": vec}],
+        "top_k": k,
+        "include_fields": ["title", "summary_en", "url", "date", "fp"],
         "namespace": PINECONE_NAMESPACE}, base=_pinecone_data_base())
     out = []
     for m in data.get("matches") or []:
-        meta = m.get("metadata") or {}
-        out.append({"fp": m.get("id"), "title": meta.get("title", ""),
+        # Fields may come back flat on the match or nested under
+        # fields/metadata depending on API version; accept both.
+        meta = {}
+        for nest in ("fields", "metadata"):
+            if isinstance(m.get(nest), dict):
+                meta.update(m[nest])
+        for key in ("title", "summary_en", "url", "date", "fp"):
+            if m.get(key) is not None:
+                meta[key] = m[key]
+        out.append({"fp": meta.get("fp") or m.get("_id") or m.get("id"),
+                    "title": meta.get("title", ""),
                     "summary_en": meta.get("summary_en", ""),
                     "url": meta.get("url", ""), "date": meta.get("date", ""),
-                    "score": round(float(m.get("score") or 0), 3),
+                    "score": round(float(m.get("_score")
+                                         or m.get("score") or 0), 3),
                     "backend": "pinecone"})
     return out
 
@@ -1754,7 +1775,7 @@ def _pinecone_search(query, k=5):
 def memory_search(query, k=5):
     """Semantic recall over past finds. Pinecone when configured,
     local TF-IDF otherwise (and as fallback if Pinecone errors)."""
-    if PINECONE_GATEWAY:
+    if _pinecone_configured():
         try:
             return _pinecone_search(query, k)
         except Exception as e:
@@ -1788,15 +1809,15 @@ def memory_upsert(candidates, date=None):
             for r in fresh:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
     pinecone_ok = None
-    if PINECONE_GATEWAY:
+    if _pinecone_configured():
         try:
             vectors = _pinecone_embed([r["text"] for r in records])
-            _pinecone_post(f"/indexes/{PINECONE_INDEX}/vectors/upsert", {
+            _pinecone_post(f"/indexes/{PINECONE_INDEX}/documents/upsert", {
                 "namespace": PINECONE_NAMESPACE,
-                "vectors": [{"id": r["id"], "values": vec,
-                             "metadata": {k: ("" if val is None else val)
-                                          for k, val in r["meta"].items()}}
-                            for r, vec in zip(records, vectors)]},
+                "documents": [{"_id": r["id"], "embedding": vec,
+                               **{k: ("" if val is None else val)
+                                  for k, val in r["meta"].items()}}
+                              for r, vec in zip(records, vectors)]},
                 base=_pinecone_data_base())
             pinecone_ok = True
         except Exception as e:

@@ -46,13 +46,21 @@ different names, data and quotas, never mixed.
   chain to a fallback gateway (`FALLBACK_GATEWAY`, e.g. dl.new) so an
   expired free preview never leaves the agent brainless. The brief and
   dashboard report which brain answered: primary / fallback / degraded.
-- **Pinecone connector** (Hack-mas partner connector): semantic memory.
-  Every find is embedded with Pinecone hosted inference
-  (`multilingual-e5-large`, 1024-dim) and upserted by index name through
-  the connector gateway; Ask Shepherd retrieves past finds semantically
-  and new finds that repeat an earlier story are flagged. Unconfigured
-  or unreachable, a local TF-IDF index serves the same interface and the
-  dashboard labels the backend (`pinecone` / `local`).
+- **Pinecone connector** (Hack-mas partner connector, connected):
+  semantic memory on the Documents API. The index
+  `shepherd-night-patrol` (Starter plan, serverless AWS us-east-1) has an
+  `embedding` dense-vector field (1024-dim, cosine) plus a full-text
+  `title` field. Every find is embedded with Pinecone hosted inference
+  (`multilingual-e5-large`, 1024-dim, `/inference/embed`) and upserted as
+  a document by index name through the connector gateway
+  (`http://sprite.internal/v1/gateway/pinecone`, header
+  `X-Pinecone-Api-Version: 2026-10`, namespace `default`); Ask Shepherd
+  retrieves past finds with a dense-vector `score_by` search and new
+  finds that repeat an earlier story are flagged. The gateway counts as
+  configured only when `PINECONE_GATEWAY` is set explicitly (the Sprite
+  start command does), so a local run never claims the Pinecone backend;
+  unconfigured or unreachable, a local TF-IDF index serves the same
+  interface and the dashboard labels the backend (`pinecone` / `local`).
 - All credentials are stored encrypted on Fly's organization side; the
   Sprite only holds gateway URLs. Calls carry no Authorization header —
   the gateway recognizes the Sprite's identity and attaches the
@@ -232,8 +240,9 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    ```
    sprite-env connectors find github
    sprite-env connectors find sybil.com
+   sprite-env connectors find pinecone
    ```
-   Both should show `"match":"connected"`. Trust the `gateway_base_url` in
+   All should show `"match":"connected"`. Trust the `gateway_base_url` in
    the output; if it differs from the `agent.py` defaults, override with
    `GITHUB_GATEWAY` / `SYBIL_GATEWAY`. Note the Sprites 2 gateway is
    `http://sprite.internal/...` — the Sprites 1 `https://api.sprites.dev/...`
@@ -246,9 +255,10 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    ```
    BRIEF_REPO=DoubleBeef-Mc/cyber-shepherd python3 agent.py run
    ```
-5. Resident + dashboard:
+5. Resident + dashboard (set `PINECONE_GATEWAY` explicitly so semantic
+   memory uses the Pinecone connector; keep the public patrol cooldown):
    ```
-   bash run.sh
+   PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone PATROL_COOLDOWN_S=1800 bash run.sh
    ```
    `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
    the dashboard serves on the Sprite's URL, `/healthz` for health,
@@ -279,10 +289,10 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `OWNER_LOGIN` | `DoubleBeef-Mc` | whose brief-issue comments count as commands |
 | `ASK_COOLDOWN_S` / `ASK_GLOBAL_PER_MIN` | `10` / `20` | Ask Shepherd rate limits |
 | `FALLBACK_GATEWAY` / `FALLBACK_MODEL` | unset | fallback brain connector gateway + model (failover chain) |
-| `PINECONE_GATEWAY` | unset | Pinecone connector gateway base; unset = local TF-IDF memory |
+| `PINECONE_GATEWAY` | `http://sprite.internal/v1/gateway/pinecone` | Pinecone connector gateway base; only counts as configured when set explicitly, otherwise local TF-IDF memory |
 | `PINECONE_INDEX` | `shepherd-night-patrol` | Pinecone index name (1024-dim, cosine, aws us-east-1) |
 | `PINECONE_INDEX_HOST` | unset | optional data-plane base override |
-| `PINECONE_NAMESPACE` / `PINECONE_EMBED_MODEL` | `night-patrol` / `multilingual-e5-large` | memory namespace / hosted embedding model |
+| `PINECONE_NAMESPACE` / `PINECONE_EMBED_MODEL` | `default` / `multilingual-e5-large` | Documents API namespace / hosted embedding model |
 | `BOUNTY_FEED_URL` / `BOUNTY_FEED_FALLBACK_URL` | dailybugbounties JSON / earn-now | bounty aggregator feeds (leads only) |
 
 The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;

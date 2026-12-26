@@ -523,26 +523,48 @@ def test_memory_local_fallback_roundtrip(tmp_path, monkeypatch):
 
 def test_memory_pinecone_path_mocked(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "MEMORY_FILE", tmp_path / "memory.jsonl")
-    monkeypatch.setattr(agent, "PINECONE_GATEWAY", "http://sprite.internal/v1/gateway/pinecone/conn1")
+    monkeypatch.setattr(agent, "PINECONE_GATEWAY", "http://sprite.internal/v1/gateway/pinecone")
+    monkeypatch.setenv("PINECONE_GATEWAY", "http://sprite.internal/v1/gateway/pinecone")
     calls = []
     def fake_post(path, payload, base=None, timeout=30, version="2026-10"):
         calls.append((path, payload))
-        if path.endswith("/embed"):
+        if path == "/inference/embed":
+            assert payload["inputs"] and all(
+                set(i) == {"text"} for i in payload["inputs"])
             return {"data": [{"values": [0.1] * 1024} for _ in payload["inputs"]]}
-        if path.endswith("/query"):
-            return {"matches": [{"id": "a1", "score": 0.93, "metadata": {
+        if path.endswith("/documents/search"):
+            return {"matches": [{"_id": "a1", "_score": 0.93, "fields": {
                 "title": "Old find", "summary_en": "Old $200 credits",
-                "url": "https://x.example", "date": "2026-12-20"}}]}
-        return {"upsertedCount": 1}
+                "url": "https://x.example", "date": "2026-12-20",
+                "fp": "a1"}}]}
+        return {"upserted_count": 1}
     monkeypatch.setattr(agent, "_pinecone_post", fake_post)
     info = agent.memory_upsert(
         [{"fp": "a1", "title": "Free credits", "url": "https://x.example",
           "total": 25.0, "verification": None}], date="2026-12-26")
     assert info["backend"] == "pinecone" and info["pinecone_ok"] is True
-    assert any(p == "/indexes/shepherd-night-patrol/vectors/upsert"
-               for p, _ in calls)
+    up = [pl for p, pl in calls
+          if p == "/indexes/shepherd-night-patrol/documents/upsert"]
+    assert up and up[0]["namespace"] == "default"
+    doc = up[0]["documents"][0]
+    assert doc["_id"] == "a1" and len(doc["embedding"]) == 1024
+    assert doc["title"] == "Free credits" and doc["fp"] == "a1"
     hits = agent.memory_search("credits")
     assert hits[0]["backend"] == "pinecone" and hits[0]["score"] == 0.93
+    assert hits[0]["title"] == "Old find" and hits[0]["fp"] == "a1"
+    srch = [pl for p, pl in calls if p.endswith("/documents/search")][0]
+    assert srch["score_by"][0]["type"] == "dense_vector"
+    assert srch["score_by"][0]["fields"] == ["embedding"]
+    assert srch["namespace"] == "default" and srch["top_k"] >= 1
+    assert "summary_en" in srch["include_fields"]
+
+
+def test_pinecone_default_gateway_not_configured_locally(monkeypatch):
+    # Default gateway string alone (no explicit env) must not claim pinecone.
+    monkeypatch.delenv("PINECONE_GATEWAY", raising=False)
+    monkeypatch.setattr(agent, "PINECONE_GATEWAY",
+                        agent._PINECONE_DEFAULT_GATEWAY)
+    assert agent.memory_backend() == "local"
 
 
 def test_watchlist_change_and_gone_needs_consecutive_failures():
