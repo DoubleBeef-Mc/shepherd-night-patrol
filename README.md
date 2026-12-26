@@ -33,9 +33,19 @@ different names, data and quotas, never mixed.
   recognizes the Sprite's identity and attaches the credential.
   There is no key anywhere in the code, the repo, or the Sprite filesystem.
 
-The dashboard is a dark neon cyan-and-gold dispatch board: patrol-map dots
-(gold = new finds, red = expiring soon, cyan = verified sources), big
-battle-report numbers, crew dispatch, deadline countdown.
+The dashboard opens like the pitch: a serif headline ("Free AI resources,
+guarded while you sleep"), three trust points (official-first, pitfalls up
+front, no keys in the Sprite), tonight's battle-report numbers, and a
+hand-drawn SVG patrol map — hooded shepherd with a circuit crook and lantern
+on a contour-lined hill, pixel sheep below, route dots for verified sources
+(cyan), new finds (gold) and expiring offers (red). Below it, a four-step
+story strip (Patrol → Pre-screen → Verify → Brief) explains the idea in one
+glance, then scored finds with signal chips and six-dimension bars, the
+four-person crew wall with workload, deadline alerts/countdown, collapsible
+source health and the history trend. No emoji icons; every mark is inline
+SVG. Responsive to phone width, keyboard focus visible, reduced-motion
+respected. Demo screenshots: `docs/dashboard-demo.png`,
+`docs/dashboard-mobile.png` (labelled demo data).
 
 ## Intelligence pipeline
 
