@@ -4,6 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Shepherd Night Patrol — a personal agent on a Fly Sprite that patrols free AI resources while you sleep.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Shepherd Night Patrol — Free AI resources, guarded while you sleep">
+<meta property="og:description" content="A personal agent living on a Fly Sprite: patrols 72 official sources nightly, verifies free AI quotas against official terms, remembers with Pinecone, and briefs you by morning. No keys in the Sprite.">
+<meta property="og:image" content="https://raw.githubusercontent.com/DoubleBeef-Mc/shepherd-night-patrol/main/docs/dashboard-demo.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Shepherd Night Patrol — on a Fly Sprite">
+<meta name="twitter:description" content="Free AI resources, guarded while you sleep. A Fly Hack-mas personal agent with a four-person night crew.">
+<meta name="twitter:image" content="https://raw.githubusercontent.com/DoubleBeef-Mc/shepherd-night-patrol/main/docs/dashboard-demo.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23081426'/%3E%3Cpath d='M21 4v18a4 4 0 0 1-8 0' stroke='%23f2c14e' stroke-width='2.6' fill='none' stroke-linecap='round'/%3E%3Cpath d='M7 26c3-5 6-7 9-7s6 2 9 7' stroke='%232dd4ee' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='21' cy='4' r='2.6' fill='%232dd4ee'/%3E%3C/svg%3E">
 <title>Shepherd Night Patrol — on a Fly Sprite</title>
 <style>
 :root{
@@ -331,6 +340,80 @@ button.dot:hover,button.dot:focus-visible{transform:translate(-50%,-50%) scale(1
 .dl .level.urgent,.dl .level.overdue{color:#fecdd3;border:1px solid rgba(251,113,133,.65)}
 .dl .level.warning{color:var(--gold-soft);border:1px solid rgba(242,193,78,.55)}
 .col-stack{display:grid;gap:18px;align-content:start;min-width:0}
+/* owner profile + near misses + watching */
+.profile-form{display:grid;gap:12px;font-size:14.5px;color:var(--muted)}
+.profile-form label{display:grid;gap:6px}
+.profile-form select{background:#071426;color:var(--text);border:1px solid var(--line);
+  border-radius:999px;padding:9px 15px;min-height:42px;font-family:inherit;font-size:14.5px}
+.interests{display:flex;gap:8px;flex-wrap:wrap}
+.interests button{background:rgba(14,116,144,.16);color:var(--cyan);
+  border:1px solid rgba(45,212,238,.4);box-shadow:none;padding:7px 14px;
+  font-size:13px;font-weight:600;min-height:38px}
+.interests button[aria-pressed="true"]{background:rgba(242,193,78,.2);
+  color:var(--gold);border-color:rgba(242,193,78,.65)}
+.profile-form .row2{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.profile-form input[type="range"]{accent-color:var(--gold)}
+.why{color:var(--gold-soft);font-size:13.5px;margin-top:7px}
+.why b{color:var(--gold);font-weight:600}
+.chip.repeat{border-color:rgba(251,113,133,.6);color:#fecdd3}
+.mini-row{display:flex;justify-content:space-between;gap:12px;align-items:baseline;
+  padding:9px 0;border-bottom:1px dashed var(--line-soft);font-size:14.5px}
+.mini-row:last-child{border-bottom:0}
+.mini-row a{color:var(--text);text-decoration:none}
+.mini-row a:hover{color:var(--cyan)}
+.mini-row .pts{font-family:var(--mono);color:var(--gold);white-space:nowrap}
+.watch-status{font-size:11px;letter-spacing:1px;font-weight:700;border-radius:999px;
+  padding:2px 9px;margin-left:8px;vertical-align:2px;border:1px solid}
+.watch-status.alive{color:#a7f3d0;border-color:rgba(52,211,153,.55)}
+.watch-status.changed{color:var(--gold-soft);border-color:rgba(242,193,78,.6)}
+.watch-status.gone{color:#fecdd3;border-color:rgba(251,113,133,.65)}
+.watch-status.unknown{color:var(--muted);border-color:var(--line)}
+.agent-status{font-family:var(--mono);font-size:12.5px;color:var(--cyan)}
+.top-actions .ghost{background:rgba(14,116,144,.16);color:var(--cyan);
+  border:1px solid rgba(45,212,238,.45);box-shadow:none;padding:10px 18px;font-size:14px}
+.top-actions .ghost:hover{transform:none;box-shadow:0 0 14px rgba(45,212,238,.25)}
+.top-actions .ghost[aria-pressed="true"]{background:#7f1d2d;color:#ffe4e6;border-color:#e11d48}
+.cal-link{font-size:13px;letter-spacing:0;text-transform:none}
+/* judge tour */
+.tour-box{position:fixed;z-index:20;left:50%;bottom:28px;transform:translateX(-50%);
+  width:min(560px,92vw);background:#0e213d;border:1px solid rgba(242,193,78,.7);
+  border-radius:16px;padding:18px 20px;box-shadow:0 24px 60px rgba(0,0,0,.6);display:none}
+.tour-box.show{display:block}
+.tour-box h3{font-family:var(--serif);font-size:20px;margin-bottom:6px;color:var(--gold-soft)}
+.tour-box p{color:var(--muted);font-size:15px}
+.tour-box .tour-actions{display:flex;gap:9px;margin-top:14px;align-items:center}
+.tour-box .tour-actions button{padding:9px 18px;font-size:14px;min-height:42px}
+.tour-box .tour-actions .skip{background:none;border:1px solid var(--line);
+  color:var(--muted);box-shadow:none}
+.tour-box .tour-step{margin-left:auto;font-family:var(--mono);color:var(--faint);font-size:12.5px}
+.tour-highlight{outline:3px solid var(--gold)!important;outline-offset:4px;
+  border-radius:18px;transition:outline-color .3s}
+/* ---- Ugliest Sweater Mode: gloriously tacky, on purpose ---- */
+body.sweater{background:
+  repeating-linear-gradient(45deg,#7f1d2d 0 46px,#14532d 46px 92px,#7f1d2d 92px 138px,#f8fafc 138px 150px);
+  color:#fff7ed;font-family:"Comic Sans MS","Chalkboard SE",cursive}
+body.sweater .stars{display:none}
+body.sweater .panel,body.sweater .story,body.sweater .kpi,body.sweater .member{
+  background:repeating-linear-gradient(0deg,#991b1b 0 26px,#166534 26px 52px,#fef3c7 52px 58px);
+  border:4px dashed #facc15;border-radius:6px;color:#fff7ed}
+body.sweater .panel>h2,body.sweater .hero-copy h2,body.sweater .brand h1{
+  color:#facc15;text-shadow:3px 3px 0 #166534,-2px -2px 0 #991b1b;
+  font-family:"Comic Sans MS","Chalkboard SE",cursive}
+body.sweater .hero-copy h2 em{color:#4ade80;text-shadow:3px 3px 0 #7f1d2d}
+body.sweater .hero-copy p,body.sweater .hero-points li,body.sweater .step p,
+body.sweater .member p,body.sweater .cand .src,body.sweater .empty{color:#fef3c7}
+body.sweater .scene{border:6px dotted #facc15;border-radius:50% 46% 52% 48%/8% 10% 9% 11%}
+body.sweater button{background:linear-gradient(120deg,#16a34a,#dc2626);color:#fff;
+  border:3px solid #facc15;border-radius:4px;font-family:inherit}
+body.sweater .score-badge{background:#14532d;border-color:#facc15}
+body.sweater .score-badge b{color:#facc15}
+body.sweater .cand a.title,body.sweater .dl a,body.sweater .mini-row a{color:#fff}
+body.sweater .chip{border-color:#facc15;color:#fef08a}
+body.sweater .kicker,body.sweater .brand .sub{color:#4ade80}
+body.sweater .sweater-banner{display:block}
+.sweater-banner{display:none;text-align:center;font-size:clamp(17px,2.4vw,24px);
+  letter-spacing:2px;color:#facc15;background:#7f1d2d;border:3px dashed #facc15;
+  border-radius:8px;padding:10px;margin-top:16px;font-weight:700}
 @media(prefers-reduced-motion:reduce){.toast{transition:none}
   .route path,.dot.red,.status i,.lantern{animation:none}
   .member,.log-progress i{transition:none}
@@ -357,10 +440,13 @@ button.dot:hover,button.dot:focus-visible{transform:translate(-50%,-50%) scale(1
   </div>
   <div class="top-actions">
     <span class="status"><i></i><span id="status">On patrol</span></span>
+    <button id="tour-btn" class="ghost" type="button">Judge tour</button>
+    <button id="sweater-btn" class="ghost" type="button" aria-pressed="false">Sweater Mode</button>
     <button id="run-btn" type="button">Run patrol now</button>
   </div>
 </header>
 
+<div class="sweater-banner" aria-hidden="true">* * * UGLIEST SWEATER MODE * * * knitted with love, worn with pride * * *</div>
 <div class="demo-banner" id="demo-banner">Demo data — a labelled sample state for screenshots and video. Run a real patrol for live results.</div>
 
 <section class="hero">
@@ -530,6 +616,14 @@ button.dot:hover,button.dot:focus-visible{transform:translate(-50%,-50%) scale(1
       <div id="cands"><div class="empty">Patrolling…</div></div>
     </section>
     <section class="panel">
+      <h2>Near Misses <span class="count" id="near-count"></span></h2>
+      <div id="near-misses"><div class="empty">Finds that almost cleared the bar will wait here.</div></div>
+    </section>
+    <section class="panel">
+      <h2>Watching <span class="count" id="watching-count"></span></h2>
+      <div id="watching"><div class="empty">Watched offers and source health, at a glance.</div></div>
+    </section>
+    <section class="panel">
       <h2>Saved Finds <span class="count" id="saved-panel-count"></span></h2>
       <div id="saved-list"><div class="empty">Nothing saved yet — tap Save on a find, or comment save on the brief issue.</div></div>
     </section>
@@ -545,8 +639,31 @@ button.dot:hover,button.dot:focus-visible{transform:translate(-50%,-50%) scale(1
       <div class="crew" id="emps"></div>
     </section>
     <section class="panel">
-      <h2>Deadline Watch <span class="count" id="dl-count"></span></h2>
+      <h2>Deadline Watch <span class="count" id="dl-count"></span>
+        <a class="cal-link" href="/api/calendar.ics" download>Export .ics</a></h2>
       <div id="dls"></div>
+    </section>
+    <section class="panel">
+      <h2>Owner Profile</h2>
+      <form class="profile-form" id="profile-form">
+        <label>Region
+          <select id="pf-region">
+            <option value="global">Global / anywhere</option>
+            <option value="china">China</option>
+            <option value="us">United States</option>
+            <option value="eu">Europe</option>
+          </select></label>
+        <div class="row2">
+          <label style="display:flex;gap:8px;align-items:center">
+            <input type="checkbox" id="pf-card" checked> Card-required offers are OK</label>
+        </div>
+        <div>Interests
+          <div class="interests" id="pf-interests"></div>
+        </div>
+        <label>Minimum score shown: <b id="pf-min-label">14</b>
+          <input type="range" id="pf-min" min="0" max="25" step="1" value="14"></label>
+        <div class="muted" style="font-size:13px">Saved on this device and sent to the agent; tonight's sieve ranks for you.</div>
+      </form>
     </section>
     <section class="panel">
       <h2>Ask Shepherd</h2>
@@ -582,17 +699,28 @@ button.dot:hover,button.dot:focus-visible{transform:translate(-50%,-50%) scale(1
 <footer>
   <span class="tagline">Shepherd on a Sprite, guarding free AI resources while you sleep.</span>
   <span id="updated">Updated: –</span>
+  <span class="agent-status" id="agent-status"></span>
   <span id="issue"></span>
   <span>The owner makes the final call; the agent only collects and organizes.</span>
 </footer>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="tour-box" id="tour-box" role="dialog" aria-label="Judge tour">
+  <h3 id="tour-title"></h3><p id="tour-text"></p>
+  <div class="tour-actions">
+    <button type="button" id="tour-next">Next</button>
+    <button type="button" class="skip" id="tour-skip">Skip tour</button>
+    <span class="tour-step" id="tour-step"></span>
+  </div>
+</div>
 
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let STATE=null;
-const DEMO=new URLSearchParams(location.search).has("demo");
+const PARAMS=new URLSearchParams(location.search);
+const STATIC_DEMO=!!window.__DEMO_STATE__;
+const DEMO=STATIC_DEMO||PARAMS.has("demo");
 /* Saved finds + verdicts live on this device; verdicts also go to the
    agent so its scoring recalibrates (see What the Agent Learned). */
 const store={
@@ -622,8 +750,11 @@ const CREW_ICONS={
  "Brief":'<svg width="30" height="30" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2.5" stroke="#2dd4ee" stroke-width="1.8"/><path d="M7.5 9h9M7.5 12.5h9M7.5 16h5.5" stroke="#f2c14e" stroke-width="1.8" stroke-linecap="round"/></svg>'};
 async function load(){
   let s;
-  try{s=await (await fetch(DEMO?"/api/demo":"/api/state")).json()}
-  catch(e){$("status").textContent="Dashboard offline";return}
+  if(STATIC_DEMO){s=window.__DEMO_STATE__}
+  else{
+    try{s=await (await fetch(DEMO?"/api/demo":"/api/state")).json()}
+    catch(e){$("status").textContent="Dashboard offline";return}
+  }
   STATE=s;
   $("demo-banner").style.display=(DEMO||s.demo)?"block":"none";
   const st=s.stats||{};
@@ -673,11 +804,18 @@ async function load(){
   $("dls").innerHTML=dlRows.map(d=>{
     const level=alertBy[d.title];
     return `<div class="dl"><div class="row"><span><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>${
-      level?`<span class="level ${esc(level)}">${esc(level.toUpperCase())}</span>`:""}</span>
+      level?`<span class="level ${esc(level)}">${esc(level.toUpperCase())}</span>`:""}${
+      d.watch_status?`<span class="watch-status ${esc(d.watch_status)}">${esc(d.watch_status.toUpperCase())}</span>`:""}</span>
     <span class="days ${d.days_left<=3?"urgent":""}">${d.days_left<0?"expired":d.days_left+"d left"}</span></div>
     <div class="bar"><i style="width:${Math.max(4,Math.min(100,100-d.days_left*7))}%"></i></div></div>`}
   ).join("")||'<div class="empty">No deadlines on watch.</div>';
+  const brain=s.brain||{},mem=s.memory||{};
+  $("agent-status").textContent=
+    (brain.status?`brain ${brain.status}`:"")+
+    (mem.backend?` · memory ${mem.backend}`:"")+
+    (s.demo?" · demo data":"");
   renderCands();renderSaved();renderLearned(s.reflection);
+  renderNearMisses();renderWatching();
   if((s.errors||[]).length)toast("Heads up: "+s.errors[0]);
   const sh=s.source_health||{};
   $("health-summary").textContent=sh.uptime_pct!=null?
@@ -745,10 +883,13 @@ async function pollPatrol(){
   }
 }
 $("run-btn").addEventListener("click",async()=>{
+  if(STATIC_DEMO){toast("Static demo — on the live Sprite this starts a real patrol with the crew theatre.");return}
   const b=$("run-btn");b.disabled=true;b.textContent="Patrolling…";
   $("status").textContent="Patrol running";
   try{
-    const r=await fetch("/api/patrol",{method:"POST"});
+    const r=await fetch("/api/patrol",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({profile:PROFILE})});
     const j=await r.json().catch(()=>({}));
     if(r.ok||j.error==="patrol already running"){
       b.textContent="Patrolling…";
@@ -776,6 +917,14 @@ async function askShepherd(q){
   const box=$("ask-answer"),btn=$("ask-btn");
   box.classList.add("show");box.textContent="Shepherd is checking the patrol data…";
   btn.disabled=true;
+  if(STATIC_DEMO){
+    const dl=((STATE||{}).deadlines||[]).filter(d=>d.days_left>=0)[0];
+    box.innerHTML=esc("Demo Shepherd: tonight's strongest find is Northwind Cloud's $200 credits (no card). "+
+      (dl?`Soonest deadline: ${dl.title} in ${dl.days_left} day(s). `:"")+
+      "On the live Sprite I answer from patrol data and Pinecone memory.")+
+      `<span class="meta">answered by demo · memory pinecone (sample)</span>`;
+    btn.disabled=false;return;
+  }
   try{
     const r=await fetch("/api/ask",{method:"POST",
       headers:{"Content-Type":"application/json"},
@@ -783,7 +932,7 @@ async function askShepherd(q){
     const j=await r.json().catch(()=>({}));
     if(r.ok){
       box.innerHTML=esc(j.answer)+
-        `<span class="meta">answered by ${esc(j.source||"local rules")} · data updated ${esc(j.data_updated_at||"unknown")}${j.demo?" · demo data":""}</span>`;
+        `<span class="meta">answered by ${esc(j.source||"local rules")} · memory ${esc(j.memory_backend||"local")} · brain ${esc((j.brain||{}).status||"primary")} · data updated ${esc(j.data_updated_at||"unknown")}${j.demo?" · demo data":""}</span>`;
     }else if(r.status===429){
       box.textContent=`Easy — one question at a time. Try again in ${j.retry_in_s||10}s.`;
     }else box.textContent="Shepherd could not answer that just now.";
@@ -858,7 +1007,8 @@ function renderCands(){
       <div><a class="title" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String((c.verification||{}).summary_en||c.title).slice(0,160))}</a>
       ${(c.verification||{}).summary_en&&c.verification.summary_en!==c.title?`<div class="orig">${esc(String(c.title).slice(0,120))}</div>`:""}
       <div class="src">${esc(c.layer)} · ${esc((c.cluster_sources||[c.source]).join(", "))}</div>
-      <div>${chips(c)}${c.verification?`<span class="verify-badge ${c.verification.verified?"ok":"low"}">${c.verification.verified?"verified":"unverified"} · ${esc(c.verification.confidence||"low")} confidence</span>`:""}</div>${dims(c)}
+      <div>${chips(c)}${c.verification?`<span class="verify-badge ${c.verification.verified?"ok":"low"}">${c.verification.verified?"verified":"unverified"} · ${esc(c.verification.confidence||"low")} confidence</span>`:""}${c.possible_repeat?`<span class="chip repeat">possible repeat of an earlier find</span>`:""}</div>
+      ${c.why_for_you?`<div class="why"><b>Why for you:</b> ${esc(c.why_for_you)}</div>`:""}${dims(c)}
       <div class="actions">
         <button type="button" data-act="save" aria-pressed="${saved}">${saved?"Saved":"Save"}</button>
         <button type="button" data-act="detail" aria-expanded="false">Details</button>
@@ -870,7 +1020,7 @@ function renderCands(){
       </div>
     </article>`}).join("")
     :`<div class="empty">${savedOnly?"No saved finds match — save one above, or turn Saved only off."
-      :"No finds match. Try a lower score or clear the search — the patrol itself found nothing to pad."}</div>`;
+      :"Nothing cleared the bar tonight — and the Shepherd does not pad the brief. Near misses and watched offers are below; the patrol still ran."}</div>`;
 }
 function renderSaved(){
   const ownerSaved=((STATE||{}).saved_finds||[]).filter(
@@ -901,7 +1051,7 @@ async function sendVote(c,vote){
     const r=await fetch("/api/feedback",{method:"POST",
       headers:{"Content-Type":"application/json"},
       body:JSON.stringify({vote,fp:keyOf(c),title:c.title,source:c.source,
-                           layer:c.layer,total:c.total})});
+                           layer:c.layer,total:c.total,profile:PROFILE})});
     const j=await r.json().catch(()=>({}));
     if(r.ok&&j.reflection){renderLearned(j.reflection);
       toast(vote==="useful"?"Marked useful — Gold Sieve will favour this source."
@@ -949,7 +1099,116 @@ document.addEventListener("keydown",e=>{
   if(e.key==="/"&&!typing){e.preventDefault();$("q").focus()}
   else if(e.key==="Escape"&&typing){$("q").value="";renderCands();$("q").blur()}
 });
+/* ---- near misses + watching (empty-state richness) ---- */
+function renderNearMisses(){
+  const near=((STATE||{}).candidates||[]).filter(c=>c.total>=14&&c.total<20)
+    .sort((a,b)=>b.total-a.total).slice(0,6);
+  $("near-count").textContent=near.length?`${near.length} close to the bar`:"";
+  $("near-misses").innerHTML=near.length?near.map(c=>`
+    <div class="mini-row"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String((c.verification||{}).summary_en||c.title).slice(0,95))}</a>
+    <span class="pts">${c.total} pts</span></div>`).join("")
+    :'<div class="empty">Nothing in the 14–19 band tonight. The sieve was strict, or the night was quiet.</div>';
+}
+function renderWatching(){
+  const s=STATE||{},sh=s.source_health||{};
+  const rows=[];
+  (s.watch_changes||[]).forEach(ch=>rows.push(
+    `<div class="mini-row"><a href="${esc(ch.url)}" target="_blank" rel="noopener">${esc(ch.title)}</a>
+     <span class="watch-status ${ch.kind==="gone"?"gone":"changed"}">${esc(ch.kind.toUpperCase())}</span></div>`));
+  const alive=(s.deadlines||[]).filter(d=>d.watch_status==="alive").length;
+  const watched=(s.deadlines||[]).length;
+  if(watched)rows.push(`<div class="mini-row"><span>Watched offers re-checked tonight</span>
+    <span class="pts">${alive}/${watched} alive</span></div>`);
+  if(sh.uptime_pct!=null)rows.push(`<div class="mini-row"><span>Sources up last patrol</span>
+    <span class="pts">${sh.uptime_pct}% · avg ${sh.avg_ms} ms</span></div>`);
+  (sh.down||[]).slice(0,3).forEach(h=>rows.push(
+    `<div class="mini-row"><span>${esc(h.source)}</span><span class="down">down ${esc(h.status)}</span></div>`));
+  $("watching-count").textContent=watched?`${watched} offers on watch`:"";
+  $("watching").innerHTML=rows.join("")||
+    '<div class="empty">Watchlist re-checks run with every patrol.</div>';
+}
+/* ---- owner profile ---- */
+const INTERESTS=["credits","tokens","gpu","student","devtools","storage","models"];
+let PROFILE=store.get("shepherd-profile",
+  {region:"global",accept_card:true,interests:[],min_score:14});
+function renderProfile(){
+  $("pf-region").value=PROFILE.region||"global";
+  $("pf-card").checked=PROFILE.accept_card!==false;
+  $("pf-min").value=PROFILE.min_score??14;
+  $("pf-min-label").textContent=PROFILE.min_score??14;
+  $("pf-interests").innerHTML=INTERESTS.map(i=>
+    `<button type="button" data-interest="${i}" aria-pressed="${(PROFILE.interests||[]).includes(i)}">${i}</button>`).join("");
+}
+async function saveProfile(){
+  store.set("shepherd-profile",PROFILE);
+  $("minscore").value=String([0,14,20].includes(+PROFILE.min_score)?PROFILE.min_score:14);
+  renderCands();
+  if(STATIC_DEMO){toast("Profile saved on this device (demo).");return}
+  try{
+    await fetch("/api/profile",{method:"POST",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(PROFILE)});
+    toast("Profile saved — tonight's sieve ranks for you.");
+  }catch(e){toast("Profile saved on this device.")}
+}
+$("pf-region").addEventListener("change",e=>{PROFILE.region=e.target.value;saveProfile()});
+$("pf-card").addEventListener("change",e=>{PROFILE.accept_card=e.target.checked;saveProfile()});
+$("pf-min").addEventListener("input",e=>{PROFILE.min_score=+e.target.value;
+  $("pf-min-label").textContent=e.target.value});
+$("pf-min").addEventListener("change",saveProfile);
+$("pf-interests").addEventListener("click",e=>{
+  const b=e.target.closest("[data-interest]");if(!b)return;
+  const i=b.dataset.interest,set=new Set(PROFILE.interests||[]);
+  set.has(i)?set.delete(i):set.add(i);
+  PROFILE.interests=[...set];renderProfile();saveProfile();
+});
+renderProfile();
+/* ---- Sweater Mode (Ugliest Sweater Award, gloriously tacky) ---- */
+function setSweater(on){
+  document.body.classList.toggle("sweater",on);
+  $("sweater-btn").setAttribute("aria-pressed",String(on));
+  store.set("shepherd-sweater",on);
+  if(on)toast("Sweater Mode on. The crew knitted it themselves.");
+}
+$("sweater-btn").addEventListener("click",()=>
+  setSweater(!document.body.classList.contains("sweater")));
+if(PARAMS.has("sweater")||store.get("shepherd-sweater",false))setSweater(true);
+/* ---- judge tour: 60-second guided walk ---- */
+const TOUR=[
+  [".hero","The pitch","A personal agent lives on a Fly Sprite and patrols 72 official sources for free AI resources while the owner sleeps. Gold dots are new finds, red are expiring offers — every dot is real patrol data, click one."],
+  [".story","Four-person crew","Night Owl patrols, Gold Sieve pre-screens with six-dimension scoring behind a relevance hard gate, Verifier quotes official-page evidence, Morning Brief opens a GitHub issue."],
+  ["#cands","Verified finds","Each find carries an English summary, evidence quoted from the official page, pitfalls up front, and a why-for-you line from the owner profile. Possible repeats are flagged from semantic memory."],
+  ["#dls","Deadline Watch","Watched offers are re-checked every patrol: alive, changed, or gone — a single fetch failure never cries gone. Export the deadlines as a calendar file."],
+  ["#ask-q","Ask Shepherd","Ask in plain words. Answers come only from patrol data plus Pinecone semantic memory of past finds, with the data timestamp shown."],
+  ["#sweater-btn","One more thing","Sweater Mode. For the Ugliest Sweater Award. The crew insists it is festive."]];
+let tourIdx=-1,tourTimer=null;
+function tourShow(i){
+  document.querySelectorAll(".tour-highlight")
+    .forEach(el=>el.classList.remove("tour-highlight"));
+  if(i>=TOUR.length){tourEnd();return}
+  tourIdx=i;
+  const [sel,title,text]=TOUR[i];
+  const el=document.querySelector(sel);
+  if(el){el.classList.add("tour-highlight");
+    el.scrollIntoView({behavior:reduced?"auto":"smooth",block:"center"})}
+  $("tour-title").textContent=title;
+  $("tour-text").textContent=text;
+  $("tour-step").textContent=`${i+1} / ${TOUR.length}`;
+  $("tour-next").textContent=i===TOUR.length-1?"Finish":"Next";
+  $("tour-box").classList.add("show");
+  clearTimeout(tourTimer);
+  tourTimer=setTimeout(()=>tourShow(tourIdx+1),10000);
+}
+function tourEnd(){
+  clearTimeout(tourTimer);tourIdx=-1;
+  $("tour-box").classList.remove("show");
+  document.querySelectorAll(".tour-highlight")
+    .forEach(el=>el.classList.remove("tour-highlight"));
+}
+$("tour-btn").addEventListener("click",()=>tourShow(0));
+$("tour-next").addEventListener("click",()=>tourShow(tourIdx+1));
+$("tour-skip").addEventListener("click",tourEnd);
 load();if(!DEMO)setInterval(load,60000);
+if(PARAMS.has("tour"))setTimeout(()=>tourShow(0),900);
 </script>
 </body>
 </html>

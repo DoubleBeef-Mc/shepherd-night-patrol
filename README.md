@@ -1,6 +1,16 @@
 # Shepherd Night Patrol
 
+[![CI](https://github.com/DoubleBeef-Mc/shepherd-night-patrol/actions/workflows/ci.yml/badge.svg)](https://github.com/DoubleBeef-Mc/shepherd-night-patrol/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-gold.svg)](LICENSE)
+[![Fly Hack-mas](https://img.shields.io/badge/Fly-Hack--mas%202026-2dd4ee.svg)](https://fly.io/hackmas/)
+
 > Shepherd on a Sprite, guarding free AI resources while you sleep.
+
+![Shepherd Night Patrol dashboard (labelled demo data)](docs/dashboard-demo.svg)
+
+**Try it:** open the [static demo](https://doublebeef-mc.github.io/shepherd-night-patrol/)
+(labelled demo data, same dashboard) or run `python3 agent.py serve` and
+visit `/?demo=1`. Judges: add `?tour=1` for the 60-second guided tour.
 
 A Fly.io Hack-mas entry: a personal intelligence agent living on a Fly Sprite.
 Every day it patrols official vendor announcement sources and curated picks
@@ -22,16 +32,30 @@ never auto-publishes.
 The contest agent's crew is separate from the owner's private studio:
 different names, data and quotas, never mixed.
 
-## Architecture: two connectors, zero secrets in the Sprite
+## Architecture: connectors only, zero secrets in the Sprite
 
-- **GitHub connector** (Fly's official OAuth): opens the brief issue.
+![Architecture](docs/architecture.svg)
+
+- **GitHub connector** (Fly's official OAuth): opens the brief issue and
+  reads owner commands back.
   Gateway `http://sprite.internal/v1/gateway/github/<connection_id>`
-- **Sybil Custom API connector**: the brain, `deepseek-ai/DeepSeek-V4.1-Flash-1214`.
-  Gateway `http://sprite.internal/v1/gateway/custom_api/<connection_id>`
-- Both credentials are stored encrypted on Fly's organization side; the Sprite
-  only holds gateway URLs. Calls carry no Authorization header — the gateway
-  recognizes the Sprite's identity and attaches the credential.
-  There is no key anywhere in the code, the repo, or the Sprite filesystem.
+- **Brain connectors** (Custom API): primary Sybil
+  (`deepseek-ai/DeepSeek-V4.1-Flash-1214`) with an automatic failover
+  chain to a fallback gateway (`FALLBACK_GATEWAY`, e.g. dl.new) so an
+  expired free preview never leaves the agent brainless. The brief and
+  dashboard report which brain answered: primary / fallback / degraded.
+- **Pinecone connector** (Hack-mas partner connector): semantic memory.
+  Every find is embedded with Pinecone hosted inference
+  (`multilingual-e5-large`, 1024-dim) and upserted by index name through
+  the connector gateway; Ask Shepherd retrieves past finds semantically
+  and new finds that repeat an earlier story are flagged. Unconfigured
+  or unreachable, a local TF-IDF index serves the same interface and the
+  dashboard labels the backend (`pinecone` / `local`).
+- All credentials are stored encrypted on Fly's organization side; the
+  Sprite only holds gateway URLs. Calls carry no Authorization header —
+  the gateway recognizes the Sprite's identity and attaches the
+  credential. There is no key anywhere in the code, the repo, or the
+  Sprite filesystem.
 
 The dashboard opens like the pitch: a serif headline ("Free AI resources,
 guarded while you sleep"), three trust points (official-first, pitfalls up
@@ -44,8 +68,7 @@ glance, then scored finds with signal chips and six-dimension bars, the
 four-person crew wall with workload, deadline alerts/countdown, collapsible
 source health and the history trend. No emoji icons; every mark is inline
 SVG. Responsive to phone width, keyboard focus visible, reduced-motion
-respected. Demo screenshots: `docs/dashboard-demo.png`,
-`docs/dashboard-mobile.png` (labelled demo data).
+respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full-page PNGs live beside it locally.
 
 ## Intelligence pipeline
 
@@ -136,13 +159,42 @@ respected. Demo screenshots: `docs/dashboard-demo.png`,
 - **Clickable patrol map** — every dot is real data (verified source /
   new find / expiring offer) and opens a detail card with score,
   confidence and the official link.
+- **Change detection** — every patrol re-checks each watched offer's
+  page and diffs its key signals (stated amounts, dates) against last
+  night's snapshot. Deadline Watch rows show alive / changed / gone;
+  a single fetch failure never reports gone (consecutive failures do),
+  and the brief gains a "What changed" section.
+- **Owner profile** — region, card tolerance, interests and minimum
+  score, saved on the device and sent to the agent; Gold Sieve ranks
+  for the owner (bounded, never lifts a capped lead) and every card
+  explains "Why for you".
+- **Near misses & Watching** — 14–19 pt finds and the watchlist/source
+  health summary keep the dashboard honest and full even on a quiet
+  night when only one find clears the bar. No padding, ever.
+- **Semantic memory (Pinecone)** — see Architecture. Ask Shepherd
+  cites remembered finds; possible repeats are chipped on the card.
+- **Fallback brain** — primary → fallback failover chain for every
+  model call (Verifier and Ask alike), status shown in the footer.
+- **Calendar export** — `GET /api/calendar.ics` downloads watchlist
+  deadlines plus saved finds as iCalendar events with day-before alarms.
+- **Judge tour** — `?tour=1` or the Judge tour button walks the
+  dashboard in six steps (~60s, skippable, reduced-motion respected).
+- **Sweater Mode** — one click re-knits the whole dashboard into a
+  gloriously tacky Christmas sweater (red/green stripes, dashed gold
+  trim, Comic Sans). For the Ugliest Sweater Award. Default off;
+  `?sweater=1` for the demo shot.
+- **Static demo for GitHub Pages** — `python3 agent.py export-demo`
+  writes `docs/index.html`: the real dashboard with labelled demo
+  state embedded, so judges can open it without Sprite auth. Enable
+  Pages with Settings → Pages → Deploy from a branch → `main` / `docs`.
 
 ## Files
 
 ```
-agent.py          patrol / pre-screen / evidence verify / brief / owner commands / ask / resident loop (stdlib only, no deps)
-server.py         dashboard server (static page + /api/state + /api/feedback + /api/ask + patrol progress)
-web/index.html    dashboard (dark neon cyan & gold)
+agent.py          patrol / pre-screen / evidence verify / brief / owner commands / ask / memory / watch / resident loop (stdlib only, no deps)
+server.py         dashboard server (static page + /api/state + feedback/ask/profile/calendar + patrol progress)
+web/index.html    dashboard (dark neon cyan & gold, Sweater Mode, judge tour)
+docs/             GitHub Pages static demo (index.html), architecture.svg, screenshots
 run.sh            one-command Sprite start: first patrol + loop + serve
 tests/            unit tests (scoring / dedupe / countdown / no-secrets check)
 data/             runtime state.json, dedupe seen.json, briefs, patrol log
@@ -182,9 +234,18 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    bash run.sh
    ```
    `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
-   the dashboard serves on the Sprite's public URL, `/healthz` for health,
+   the dashboard serves on the Sprite's URL, `/healthz` for health,
    `/api/state` for state. Use `sprite-env keep-awake --for 30m` as needed
    for long holds.
+6. Make the dashboard public for judges (Sprite URLs are private by
+   default and bounce visitors to Fly login):
+   ```
+   fly sprites config update -s shepherd-night-patrol --url-auth public
+   fly sprites url -s shepherd-night-patrol
+   ```
+   Revert any time with `--url-auth sprite`. Public only removes the
+   Fly login layer; it grants no shell or admin access. The static
+   GitHub Pages demo (above) is the no-auth fallback either way.
 
 ## Configuration (environment variables)
 
@@ -200,6 +261,11 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `PATROL_TOKEN` | unset | if set, manual patrol trigger needs the header |
 | `OWNER_LOGIN` | `DoubleBeef-Mc` | whose brief-issue comments count as commands |
 | `ASK_COOLDOWN_S` / `ASK_GLOBAL_PER_MIN` | `10` / `20` | Ask Shepherd rate limits |
+| `FALLBACK_GATEWAY` / `FALLBACK_MODEL` | unset | fallback brain connector gateway + model (failover chain) |
+| `PINECONE_GATEWAY` | unset | Pinecone connector gateway base; unset = local TF-IDF memory |
+| `PINECONE_INDEX` | `shepherd-night-patrol` | Pinecone index name (1024-dim, cosine, aws us-east-1) |
+| `PINECONE_INDEX_HOST` | unset | optional data-plane base override |
+| `PINECONE_NAMESPACE` / `PINECONE_EMBED_MODEL` | `night-patrol` / `multilingual-e5-large` | memory namespace / hosted embedding model |
 
 The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;
 the agent only counts down.
@@ -243,3 +309,12 @@ the agent only counts down.
   Render $15 credits find over 20 (Baidu catalogue cards and the
   Cloudflare Git blog capped at 19; Volcengine daily free tokens
   clears the bar).
+- Round 2 (2026-12-26): fallback-brain failover chain (primary /
+  fallback / degraded status in brief + dashboard), Pinecone semantic
+  memory via the partner connector with local TF-IDF fallback
+  (repeat flagging, Ask retrieval), watchlist change detection
+  (alive / changed / gone, consecutive-failure rule), owner profile
+  personalization with why-for-you, near-misses + watching panels,
+  .ics deadline export, judge tour, Sweater Mode, OG/Twitter/favicon,
+  LICENSE + architecture SVG + CI workflow, GitHub Pages static demo
+  export. Unit tests 48/48.

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-label="Shepherd Night Patrol architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#081426"/><stop offset="1" stop-color="#050b16"/>
+    </linearGradient>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#2dd4ee"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="560" fill="url(#bg)"/>
+  <text x="48" y="58" font-family="Georgia,serif" font-size="34" fill="#edf4fc">Shepherd Night Patrol — architecture</text>
+  <text x="48" y="88" font-family="system-ui,sans-serif" font-size="16" fill="#9db4cc">One personal agent on a Fly Sprite. Every credential lives in a Sprites connector — never in the Sprite.</text>
+
+  <!-- Sprite box -->
+  <rect x="48" y="120" width="640" height="392" rx="20" fill="none" stroke="#1d3a5f" stroke-width="2"/>
+  <text x="72" y="152" font-family="system-ui,sans-serif" font-size="14" letter-spacing="3" fill="#f2c14e">FLY SPRITE · shepherd-night-patrol</text>
+
+  <g font-family="system-ui,sans-serif" font-size="16">
+    <rect x="72" y="172" width="270" height="86" rx="14" fill="#0b1a30" stroke="#2dd4ee"/>
+    <text x="92" y="204" fill="#edf4fc" font-weight="700">Night Owl · Patrol</text>
+    <text x="92" y="230" fill="#9db4cc" font-size="14">72 official-first sources</text>
+    <rect x="366" y="172" width="270" height="86" rx="14" fill="#0b1a30" stroke="#2dd4ee"/>
+    <text x="386" y="204" fill="#edf4fc" font-weight="700">Gold Sieve · Pre-screen</text>
+    <text x="386" y="230" fill="#9db4cc" font-size="14">six-dimension score + hard gate</text>
+    <rect x="72" y="282" width="270" height="86" rx="14" fill="#0b1a30" stroke="#f2c14e"/>
+    <text x="92" y="314" fill="#edf4fc" font-weight="700">Verifier · Evidence</text>
+    <text x="92" y="340" fill="#9db4cc" font-size="14">quotes official pages, then judges</text>
+    <rect x="366" y="282" width="270" height="86" rx="14" fill="#0b1a30" stroke="#f2c14e"/>
+    <text x="386" y="314" fill="#edf4fc" font-weight="700">Morning Brief</text>
+    <text x="386" y="340" fill="#9db4cc" font-size="14">brief + owner commands + changes</text>
+    <rect x="72" y="392" width="564" height="92" rx="14" fill="#0e213d" stroke="#1d3a5f"/>
+    <text x="92" y="424" fill="#edf4fc" font-weight="700">Dashboard · Ask Shepherd · Sweater Mode · Judge tour</text>
+    <text x="92" y="450" fill="#9db4cc" font-size="14">live patrol theatre, owner profile, deadline watch, .ics export</text>
+  </g>
+  <g stroke="#2dd4ee" stroke-width="2" fill="none">
+    <path d="M342 215h24" marker-end="url(#arr)"/>
+    <path d="M501 258v24" marker-end="url(#arr)"/>
+    <path d="M366 325h-24" marker-end="url(#arr)"/>
+    <path d="M207 368v24" marker-end="url(#arr)"/>
+  </g>
+
+  <!-- Connectors -->
+  <g font-family="system-ui,sans-serif" font-size="16">
+    <rect x="760" y="120" width="392" height="92" rx="14" fill="#0b1a30" stroke="#2dd4ee"/>
+    <text x="784" y="154" fill="#edf4fc" font-weight="700">GitHub connector</text>
+    <text x="784" y="180" fill="#9db4cc" font-size="14">brief issue out · owner commands in</text>
+    <rect x="760" y="232" width="392" height="92" rx="14" fill="#0b1a30" stroke="#2dd4ee"/>
+    <text x="784" y="266" fill="#edf4fc" font-weight="700">Brain connectors (Custom API)</text>
+    <text x="784" y="292" fill="#9db4cc" font-size="14">primary Sybil → fallback dl.new</text>
+    <rect x="760" y="344" width="392" height="92" rx="14" fill="#0b1a30" stroke="#f2c14e"/>
+    <text x="784" y="378" fill="#edf4fc" font-weight="700">Pinecone connector (partner)</text>
+    <text x="784" y="404" fill="#9db4cc" font-size="14">semantic memory of every find</text>
+    <text x="760" y="472" fill="#9db4cc" font-size="14">Gateway: sprite.internal/v1/gateway/…</text>
+    <text x="760" y="496" fill="#f2c14e" font-size="14">No Authorization header. No keys in the Sprite.</text>
+  </g>
+  <g stroke="#f2c14e" stroke-width="2" fill="none" stroke-dasharray="3 7">
+    <path d="M688 200h72" marker-end="url(#arr)"/>
+    <path d="M688 320h72" marker-end="url(#arr)"/>
+    <path d="M688 430h72" marker-end="url(#arr)"/>
+  </g>
+</svg>

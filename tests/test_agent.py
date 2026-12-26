@@ -462,3 +462,136 @@ def test_daily_free_tokens_offer_clears_bar():
         {"title": "云市场SaaS和API免费试用 近万款热销产品最长免费试用180天，每月更新！"},
         "Official", source="Alibaba Cloud Free Trial")
     assert s2["total"] < 20  # evergreen catalogue shelf, not a find
+
+
+# ---- round 2: fallback brain / memory / watch / profile / ics ----
+def test_llm_failover_to_fallback_brain(monkeypatch):
+    payload = _json.dumps({"choices": [{"message": {"content": "fallback hi"}}]}).encode()
+    seen_urls = []
+    def fake(req, timeout=120):
+        seen_urls.append(req.full_url)
+        if "primary" in req.full_url:
+            raise _http_error(503)
+        return _Resp(200, payload)
+    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(agent, "log", lambda *a, **k: None)
+    monkeypatch.setattr(agent, "SYBIL_GATEWAY", "http://primary.example")
+    monkeypatch.setattr(agent, "FALLBACK_GATEWAY", "http://fallback.example")
+    out = agent.llm([{"role": "user", "content": "hi"}],
+                    retries=0, sleep=lambda s: None)
+    assert out == "fallback hi"
+    assert agent.brain_status()["status"] == "fallback"
+    assert any("primary" in u for u in seen_urls)
+
+
+def test_llm_degraded_when_all_gateways_down(monkeypatch):
+    def fake(req, timeout=120):
+        raise _http_error(503)
+    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(agent, "log", lambda *a, **k: None)
+    monkeypatch.setattr(agent, "FALLBACK_GATEWAY", "http://fallback.example")
+    try:
+        agent.llm([{"role": "user", "content": "hi"}],
+                  retries=0, sleep=lambda s: None)
+        raise AssertionError("should raise")
+    except Exception:
+        pass
+    assert agent.brain_status()["status"] == "degraded"
+
+
+def test_memory_local_fallback_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "MEMORY_FILE", tmp_path / "memory.jsonl")
+    monkeypatch.setattr(agent, "PINECONE_GATEWAY", "")
+    cands = [{"fp": "a1", "title": "Northwind gives $200 free credits no card",
+              "url": "https://x.example", "total": 25.0,
+              "verification": {"summary_en": "Northwind $200 credits, no card.",
+                               "evidence": ["$200 in credits, no credit card."]}},
+             {"fp": "b2", "title": "HarborDB free storage tier 10 GB",
+              "url": "https://y.example", "total": 22.0, "verification": None}]
+    info = agent.memory_upsert(cands, date="2026-12-26")
+    assert info["backend"] == "local" and info["remembered"] == 2
+    hits = agent.memory_search("free credits no card", k=2)
+    assert hits and hits[0]["fp"] == "a1" and hits[0]["backend"] == "local"
+    # same story resurfacing is flagged as a possible repeat
+    again = [{"fp": "c3", "title": "Northwind gives $200 free credits no card",
+              "url": "https://z.example", "total": 24.0,
+              "verification": {"summary_en": "Northwind $200 credits, no card.",
+                               "evidence": ["$200 in credits, no credit card."]}}]
+    agent.mark_possible_repeats(again, threshold=0.5)
+    assert again[0].get("possible_repeat")
+
+
+def test_memory_pinecone_path_mocked(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "MEMORY_FILE", tmp_path / "memory.jsonl")
+    monkeypatch.setattr(agent, "PINECONE_GATEWAY", "http://sprite.internal/v1/gateway/pinecone/conn1")
+    calls = []
+    def fake_post(path, payload, base=None, timeout=30, version="2026-10"):
+        calls.append((path, payload))
+        if path.endswith("/embed"):
+            return {"data": [{"values": [0.1] * 1024} for _ in payload["inputs"]]}
+        if path.endswith("/query"):
+            return {"matches": [{"id": "a1", "score": 0.93, "metadata": {
+                "title": "Old find", "summary_en": "Old $200 credits",
+                "url": "https://x.example", "date": "2026-12-20"}}]}
+        return {"upsertedCount": 1}
+    monkeypatch.setattr(agent, "_pinecone_post", fake_post)
+    info = agent.memory_upsert(
+        [{"fp": "a1", "title": "Free credits", "url": "https://x.example",
+          "total": 25.0, "verification": None}], date="2026-12-26")
+    assert info["backend"] == "pinecone" and info["pinecone_ok"] is True
+    assert any(p == "/indexes/shepherd-night-patrol/vectors/upsert"
+               for p, _ in calls)
+    hits = agent.memory_search("credits")
+    assert hits[0]["backend"] == "pinecone" and hits[0]["score"] == 0.93
+
+
+def test_watchlist_change_and_gone_needs_consecutive_failures():
+    ok = lambda u: (200, b"Free 100M tokens until 2027-01-01", 1, 1)
+    changes, snap = agent.check_watchlist(fetch_fn=ok, snapshot={}, save=False)
+    assert changes == []  # first sighting is a baseline, not a change
+    assert all(v["status"] == "alive" for v in snap.values())
+    changed = lambda u: (200, b"Free 50M tokens", 1, 1)
+    changes, snap = agent.check_watchlist(fetch_fn=changed, snapshot=snap,
+                                          save=False)
+    assert changes and changes[0]["kind"] == "changed"
+    assert "50M tokens" in changes[0]["added"]
+    down = lambda u: (0, b"", 1, 1)
+    changes, snap = agent.check_watchlist(fetch_fn=down, snapshot=snap,
+                                          save=False)
+    assert all(v["status"] == "unknown" for v in snap.values())
+    assert not [c for c in changes if c["kind"] == "gone"]
+    changes, snap = agent.check_watchlist(fetch_fn=down, snapshot=snap,
+                                          save=False)
+    assert all(v["status"] == "gone" for v in snap.values())
+    assert [c for c in changes if c["kind"] == "gone"]
+
+
+def test_profile_scoring_and_why_for_you():
+    item = {"title": "Free GPU credits for developers, credit card required"}
+    base = agent.score(item, "Official")
+    prof = {"region": "global", "accept_card": False,
+            "interests": ["gpu", "credits"], "min_score": 14}
+    tuned = agent.score(item, "Official", profile=prof)
+    assert tuned["profile_delta"] == 0.0  # -2 card, +2 interests
+    assert "needs a card" in tuned["why_for_you"]
+    assert "gpu" in tuned["why_for_you"]
+    default = agent.score(item, "Official", profile=None)
+    assert default["total"] == base["total"]
+    assert default["profile_delta"] == 0
+    assert agent.normalize_profile({"region": "mars", "interests": ["nope"]}) \
+        == agent.DEFAULT_PROFILE
+
+
+def test_build_ics_deadlines_and_saved():
+    ics = agent.build_ics(
+        deadline_rows=[{"title": "Render $15 credits", "deadline": "2027-01-02",
+                        "url": "https://render.com/"}],
+        saved=[{"title": "Saved thing", "deadline": "2027-01-05",
+                "url": "https://x.example"},
+               {"title": "No ISO date", "deadline": "soon", "url": ""}])
+    assert ics.startswith("BEGIN:VCALENDAR")
+    assert "DTSTART;VALUE=DATE:20270102" in ics
+    assert "DTSTART;VALUE=DATE:20270105" in ics
+    assert "TRIGGER:-P1D" in ics
+    assert ics.count("BEGIN:VEVENT") == 2
+    assert "\r\n" in ics

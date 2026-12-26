@@ -96,6 +96,19 @@ class Handler(BaseHTTPRequestHandler):
                              "sources_done": progress.get("sources_done", 0),
                              "sources_total": progress.get("sources_total", 0),
                              "events": progress.get("events", [])})
+        elif self.path == "/api/calendar.ics":
+            import agent
+            self.send_response(200)
+            body = agent.build_ics().encode()
+            self.send_header("Content-Type", "text/calendar; charset=utf-8")
+            self.send_header("Content-Disposition",
+                             'attachment; filename="shepherd-deadlines.ics"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/api/profile":
+            import agent
+            self._send(200, agent.load_profile())
         elif self.path == "/healthz":
             self._send(200, b"ok", "text/plain")
         else:
@@ -147,14 +160,37 @@ class Handler(BaseHTTPRequestHandler):
         result = agent.ask_shepherd(question, state)
         self._send(200, result)
 
+    def _read_json(self, limit=8192):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return {}
+        if length > limit:
+            return None
+        try:
+            entry = json.loads(self.rfile.read(length))
+            return entry if isinstance(entry, dict) else None
+        except Exception:
+            return None
+
     def do_POST(self):
         global _last_trigger, _running
         if self.path == "/api/feedback":
             return self._feedback()
         if self.path == "/api/ask":
             return self._ask()
+        if self.path == "/api/profile":
+            entry = self._read_json()
+            if entry is None:
+                return self._send(400, {"error": "invalid json"})
+            import agent
+            return self._send(200, {"profile": agent.save_profile(entry)})
         if self.path != "/api/patrol":
             return self._send(404, {"error": "not found"})
+        # Optional owner profile rides along and personalizes scoring.
+        entry = self._read_json()
+        if entry and isinstance(entry.get("profile"), dict):
+            import agent
+            agent.save_profile(entry["profile"])
         token = os.environ.get("PATROL_TOKEN", "")
         if token and self.headers.get("X-Patrol-Token") != token:
             return self._send(401, {"error": "unauthorized"})
@@ -192,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
             _voted.add((client, fp))
         try:
             import agent
+            if isinstance(entry.get("profile"), dict):
+                agent.save_profile(entry["profile"])
             agent.record_feedback(entry)
             reflection = agent.reflect()
         except ValueError as e:

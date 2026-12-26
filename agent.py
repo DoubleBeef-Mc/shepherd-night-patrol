@@ -38,6 +38,9 @@ PENDING_ISSUE_FILE = DATA / "pending-issue.json"
 COMMANDS_FILE = DATA / "owner-commands.json"   # processed GitHub comment ids
 SAVED_FILE = DATA / "saved-finds.json"          # owner-saved finds (GitHub save)
 DISMISSED_FILE = DATA / "dismissed.json"        # owner-dismissed fingerprints
+WATCH_SNAPSHOT_FILE = DATA / "watch-snapshot.json"  # watchlist page signals
+MEMORY_FILE = DATA / "memory.jsonl"            # local semantic-memory fallback
+PROFILE_FILE = DATA / "profile.json"           # owner personalization profile
 OWNER_LOGIN = os.environ.get("OWNER_LOGIN", "DoubleBeef-Mc")
 # Extra attempts (beyond the first) for transient failures only.
 FETCH_RETRIES = int(os.environ.get("FETCH_RETRIES", "2"))
@@ -52,6 +55,18 @@ SYBIL_GATEWAY = os.environ.get(
     "SYBIL_GATEWAY",
     "http://sprite.internal/v1/gateway/custom_api/4rJRYglEZnKl-g6WxYa28g")
 MODEL = os.environ.get("PATROL_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash-1214")
+# Fallback brain: a second Custom API connector (e.g. dl.new) so the agent
+# still thinks after the primary free preview ends. Empty = not configured.
+FALLBACK_GATEWAY = os.environ.get("FALLBACK_GATEWAY", "")
+FALLBACK_MODEL = os.environ.get("FALLBACK_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash")
+# Pinecone semantic memory via its Sprites connector (partner connector).
+# PINECONE_GATEWAY is the connector gateway base; the API key stays on Fly.
+# PINECONE_INDEX_HOST optionally overrides the data-plane base URL.
+PINECONE_GATEWAY = os.environ.get("PINECONE_GATEWAY", "")
+PINECONE_INDEX_HOST = os.environ.get("PINECONE_INDEX_HOST", "")
+PINECONE_INDEX = os.environ.get("PINECONE_INDEX", "shepherd-night-patrol")
+PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "night-patrol")
+PINECONE_EMBED_MODEL = os.environ.get("PINECONE_EMBED_MODEL", "multilingual-e5-large")
 # Which repo the brief issue goes to (owner/repo); override at deploy time
 BRIEF_REPO = os.environ.get("BRIEF_REPO", "DoubleBeef-Mc/cyber-shepherd")
 RUN_HOUR_CST = int(os.environ.get("RUN_HOUR_CST", "9"))  # daily patrol hour (Beijing)
@@ -544,7 +559,7 @@ def has_offer_signal(title):
     return bool(OFFER_RE.search(title or ""))
 
 
-def score(item, layer, source="", adjustments=None):
+def score(item, layer, source="", adjustments=None, profile=None):
     """Six heuristic dimensions: value/timeliness/threshold/credibility/risk/novelty, 0-5 each, 30 total.
     `adjustments` is the reflected correction learned from owner feedback
     (bounded, and it can never lift a weak/generic lead over the caps)."""
@@ -613,9 +628,95 @@ def score(item, layer, source="", adjustments=None):
         total = round(max(0, min(30, total + adj)), 1)
         if capped:
             total = min(total, 19)  # learning ranks finds, never invents one
+    # Owner profile: personalizes ranking, bounded, never lifts a capped
+    # lead over the bar. Default profile delta is 0 (behaviour unchanged).
+    pdelta, pwhy = profile_adjustment(
+        {"title": item["title"], "signals": signals}, profile)
+    if pdelta:
+        total = round(max(0, min(30, total + pdelta)), 1)
+        if capped:
+            total = min(total, 19)
     return {"dims": dims, "total": total, "strong": strong, "hits": hits,
             "signals": signals, "adjustment": round(adj, 2),
+            "profile_delta": pdelta, "why_for_you": pwhy,
             "offer_signal": offer, "marketing_copy": marketing}
+
+
+# ---------------- Owner profile: personalization ----------------
+DEFAULT_PROFILE = {"region": "global", "accept_card": True,
+                   "interests": [], "min_score": 14}
+INTEREST_KEYWORDS = {
+    "credits": ["credit", "额度", "赠送", "$"],
+    "tokens": ["token", "tokens"],
+    "gpu": ["gpu", "compute", "算力", "显存"],
+    "student": ["student", "学生"],
+    "devtools": ["ide", "coding", "developer", "api", "开发"],
+    "storage": ["storage", "database", "存储", "数据库"],
+    "models": ["model", "模型", "llm"],
+}
+
+
+def normalize_profile(profile):
+    """Validate/clip an owner profile from the dashboard. Defaults keep
+    existing behaviour exactly (delta 0 everywhere)."""
+    p = dict(DEFAULT_PROFILE)
+    if isinstance(profile, dict):
+        if profile.get("region") in ("global", "china", "us", "eu"):
+            p["region"] = profile["region"]
+        if isinstance(profile.get("accept_card"), bool):
+            p["accept_card"] = profile["accept_card"]
+        if isinstance(profile.get("interests"), list):
+            p["interests"] = [i for i in profile["interests"]
+                              if i in INTEREST_KEYWORDS][:7]
+        ms = profile.get("min_score")
+        if isinstance(ms, (int, float)) and 0 <= ms <= 30:
+            p["min_score"] = ms
+    return p
+
+
+def load_profile():
+    try:
+        return normalize_profile(json.loads(PROFILE_FILE.read_text(encoding="utf-8")))
+    except Exception:
+        return dict(DEFAULT_PROFILE)
+
+
+def save_profile(profile):
+    p = normalize_profile(profile)
+    DATA.mkdir(exist_ok=True)
+    PROFILE_FILE.write_text(json.dumps(p, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+def profile_adjustment(candidate, profile):
+    """(delta, why_for_you) for one candidate under the owner profile.
+    Rule-generated, bounded to [-2, +3]; default profile returns 0."""
+    p = normalize_profile(profile)
+    title = (candidate.get("title") or "").lower()
+    flags = (candidate.get("signals") or {}).get("flags") or []
+    amounts = (candidate.get("signals") or {}).get("amounts") or []
+    delta, why = 0.0, []
+    if not p["accept_card"]:
+        if "card_required" in flags:
+            delta -= 2; why.append("needs a card, which you ruled out")
+        elif "no_card" in flags:
+            delta += 1; why.append("no card required, as you prefer")
+    matched = [i for i in p["interests"]
+               if any(k in title for k in INTEREST_KEYWORDS[i])]
+    if matched:
+        delta += min(2.0, float(len(matched)))
+        why.append("matches your interest in " + ", ".join(matched))
+    if p["region"] == "china" and re.search(r"[\u4e00-\u9fff]", title):
+        delta += 0.5; why.append("from a vendor serving your region")
+    if "region_limited" in flags and p["region"] not in ("global",):
+        why.append("region limits mentioned — check eligibility")
+    if amounts and not why:
+        why.append(f"states {amounts[0]} up front")
+    if "deadline_mentioned" in flags and len(why) < 2:
+        why.append("deadline mentioned, so timing matters")
+    if not why:
+        why.append("cleared the evidence bar on tonight's patrol")
+    return round(max(-2.0, min(3.0, delta)), 1), "; ".join(why[:2]) + "."
 
 
 def select_top(candidates, limit=12, per_vendor=2):
@@ -635,7 +736,7 @@ def select_top(candidates, limit=12, per_vendor=2):
     return top
 
 
-def patrol(seen, adjustments=None):
+def patrol(seen, adjustments=None, profile=None):
     """Night Owl patrol + Gold Sieve pre-screen. Returns (candidates, source health).
     `adjustments` carries the agent's reflected score corrections (see reflect())."""
     from concurrent.futures import as_completed
@@ -666,7 +767,7 @@ def patrol(seen, adjustments=None):
             fp = fingerprint(item)
             if fp in seen:
                 continue
-            s = score(item, layer, source=name, adjustments=adjustments)
+            s = score(item, layer, source=name, adjustments=adjustments, profile=profile)
             if s is None:
                 continue
             seen.add(fp)
@@ -785,18 +886,22 @@ def clear_pending_issue():
 
 
 # ---------------- Verifier + Morning Brief: model check and brief ----------------
-def llm(messages, max_tokens=4000, retries=None, sleep=time.sleep, timeout=120):
-    """Call Sybil through the Fly Custom API connector. No credential header —
-    the gateway recognizes the Sprite and attaches the stored key.
-    Transient failures (timeout / 429 / 5xx) retry with backoff; a 4xx
-    answer is final and raised at once."""
-    retries = LLM_RETRIES if retries is None else retries
-    payload = json.dumps({"model": MODEL, "messages": messages,
+BRAIN = {"status": "primary", "model": MODEL, "last_error": None,
+         "fallback_configured": bool(FALLBACK_GATEWAY), "updated_at": None}
+
+
+def brain_status():
+    """Which brain answered last: primary / fallback / degraded."""
+    return {**BRAIN, "fallback_configured": bool(FALLBACK_GATEWAY)}
+
+
+def _llm_once(gateway, model, messages, max_tokens, retries, sleep, timeout):
+    payload = json.dumps({"model": model, "messages": messages,
                           "max_tokens": max_tokens}).encode()
     last_error = None
     for attempt in range(retries + 1):
         req = urllib.request.Request(
-            SYBIL_GATEWAY + "/chat/completions", data=payload,
+            gateway + "/chat/completions", data=payload,
             headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -813,6 +918,34 @@ def llm(messages, max_tokens=4000, retries=None, sleep=time.sleep, timeout=120):
         if attempt < retries:
             log("llm_retry", attempt=attempt + 1, error=str(last_error)[:200])
             sleep(retry_delay(attempt))
+    raise last_error
+
+
+def llm(messages, max_tokens=4000, retries=None, sleep=time.sleep, timeout=120):
+    """Call the brain through Fly connectors. No credential header — the
+    gateway recognizes the Sprite and attaches the stored key.
+    Failover chain: primary (Sybil) -> fallback gateway (FALLBACK_GATEWAY,
+    e.g. dl.new) when configured, so an expired free preview never leaves
+    the agent brainless during judging. BRAIN records who answered."""
+    retries = LLM_RETRIES if retries is None else retries
+    chain = [("primary", SYBIL_GATEWAY, MODEL)]
+    if FALLBACK_GATEWAY:
+        chain.append(("fallback", FALLBACK_GATEWAY, FALLBACK_MODEL))
+    last_error = None
+    for name, gateway, model in chain:
+        try:
+            text = _llm_once(gateway, model, messages, max_tokens,
+                             retries, sleep, timeout)
+            BRAIN.update(status=name, model=model, last_error=None,
+                         updated_at=now_cst().isoformat(timespec="seconds"))
+            if name == "fallback":
+                log("llm_failover", model=model)
+            return text
+        except Exception as e:
+            last_error = e
+            log("llm_gateway_failed", gateway=name, error=str(e)[:200])
+    BRAIN.update(status="degraded", last_error=str(last_error)[:200],
+                 updated_at=now_cst().isoformat(timespec="seconds"))
     raise last_error
 
 
@@ -1092,9 +1225,13 @@ def workload_stats(candidates, health, top, history, issue_opened=False):
 def deadlines():
     today = now_cst().date()
     out = []
+    snapshot = _load_json_file(WATCH_SNAPSHOT_FILE, {})
     for w in WATCHLIST:
         d = datetime.strptime(w["deadline"], "%Y-%m-%d").date()
-        out.append({**w, "days_left": (d - today).days})
+        snap = snapshot.get(w["url"]) or {}
+        out.append({**w, "days_left": (d - today).days,
+                    "watch_status": snap.get("status"),
+                    "checked_at": snap.get("checked_at")})
     return sorted(out, key=lambda x: x["days_left"])
 
 
@@ -1114,7 +1251,8 @@ def _signal_chips(c):
 
 
 def build_brief(candidates, health, verified_text, top, reflection=None,
-                verified_error=None, owner_commands=None):
+                verified_error=None, owner_commands=None, changes=None,
+                brain=None, memory=None):
     date = now_cst().strftime("%Y-%m-%d")
     ok_n = sum(1 for h in health if h["ok"])
     dl = deadlines()
@@ -1169,6 +1307,20 @@ def build_brief(candidates, health, verified_text, top, reflection=None,
         parts += ["", "## 14-19 pts (titles only)"] + \
                  [f"- [{c['total']} pts] {c['title'][:90]} {c['url']} ({_signal_chips(c)})"
                   for c in mid]
+    if changes:
+        parts += ["", "## What changed"]
+        for ch in changes:
+            if ch["kind"] == "gone":
+                parts.append(f"- GONE: {ch['title']} page unreachable on "
+                             f"consecutive checks {ch['url']}")
+            else:
+                detail = []
+                if ch.get("added"):
+                    detail.append("new signals: " + ", ".join(ch["added"]))
+                if ch.get("removed"):
+                    detail.append("signals gone: " + ", ".join(ch["removed"]))
+                parts.append(f"- CHANGED: {ch['title']} — "
+                             + "; ".join(detail) + f" {ch['url']}")
     alerts = deadline_alerts(dl)
     urgent = [a for a in alerts if a["level"] in ("overdue", "urgent")]
     if urgent:
@@ -1194,6 +1346,14 @@ def build_brief(candidates, health, verified_text, top, reflection=None,
                   + (f" (precision {fb['precision']})" if fb.get("precision") is not None else "")
                   + "."]
         parts += [f"- {n}" for n in reflection.get("notes", [])]
+    if brain or memory:
+        bits = []
+        if brain:
+            bits.append(f"brain: {brain.get('status')} ({brain.get('model')})")
+        if memory:
+            bits.append(f"semantic memory: {memory.get('backend')} "
+                        f"({memory.get('remembered', 0)} new finds remembered)")
+        parts += ["", "## Agent status", "- " + " · ".join(bits)]
     parts += ["", "## How to read this brief",
               "Scores are six-dimension pre-screening (value / timeliness / threshold / "
               "credibility / risk / novelty), adjusted only by checkable signals: stated "
@@ -1420,6 +1580,304 @@ def fetch_and_apply_owner_commands(candidates, create_tracking=True):
         return []
 
 
+
+# ---------------- Semantic memory: Pinecone connector + local fallback ----
+# Partner connector: Pinecone. Finds are embedded (hosted inference,
+# multilingual-e5-large) and upserted through the Sprites connector
+# gateway — the Pinecone API key never enters the Sprite. When Pinecone
+# is not configured or unreachable, a local TF-IDF cosine index over the
+# same records serves the identical interface, so memory never goes
+# missing; the dashboard labels which backend answered.
+def memory_backend():
+    return "pinecone" if PINECONE_GATEWAY else "local"
+
+
+def _tokens(text):
+    text = (text or "").lower()
+    toks = [t for t in re.findall(r"[a-z0-9][a-z0-9.+_-]*", text)
+            if len(t) > 2 and t not in STOPWORDS]
+    for run in re.findall(r"[\u4e00-\u9fff]+", text):
+        toks += [run[i:i + 2] for i in range(len(run) - 1)] or [run]
+    return toks
+
+
+def _find_text(c):
+    v = c.get("verification") or {}
+    return " ".join(x for x in [c.get("title", ""), v.get("summary_en") or "",
+                                " ".join(v.get("evidence") or [])] if x)[:2000]
+
+
+def _memory_records():
+    if not MEMORY_FILE.exists():
+        return []
+    rows = []
+    for line in MEMORY_FILE.read_text(encoding="utf-8").splitlines():
+        try:
+            rows.append(json.loads(line))
+        except Exception:
+            pass
+    return rows
+
+
+def _local_memory_search(query, k=5):
+    records = _memory_records()
+    if not records:
+        return []
+    docs = [_tokens(r["text"]) for r in records]
+    qtoks = _tokens(query)
+    if not qtoks:
+        return []
+    df = {}
+    for d in docs:
+        for t in set(d):
+            df[t] = df.get(t, 0) + 1
+    n = len(docs) + 1
+    idf = lambda t: math.log((n + 1) / (df.get(t, 0) + 1)) + 1
+    def vec(toks):
+        v = {}
+        for t in toks:
+            v[t] = v.get(t, 0) + idf(t)
+        norm = math.sqrt(sum(x * x for x in v.values())) or 1
+        return {t: x / norm for t, x in v.items()}
+    qv = vec(qtoks)
+    scored = []
+    for r, d in zip(records, docs):
+        dv = vec(d)
+        sim = sum(qv[t] * dv.get(t, 0) for t in qv)
+        if sim > 0.05:
+            scored.append({**r["meta"], "score": round(sim, 3),
+                           "backend": "local"})
+    return sorted(scored, key=lambda x: -x["score"])[:k]
+
+
+def _pinecone_post(path, payload, base=None, timeout=30, version="2026-10"):
+    # Through the Sprites connector gateway: no Authorization header, the
+    # gateway injects the stored Pinecone key. Paths are index-name based
+    # (/indexes/<name>/vectors/upsert, /indexes/<name>/query) per the
+    # connector's by-name access; verify against `sprite-env connectors
+    # find pinecone` usage_snippet after authorizing.
+    req = urllib.request.Request(
+        (base or PINECONE_GATEWAY).rstrip("/") + path,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json",
+                 "X-Pinecone-API-Version": version})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def _pinecone_embed(texts, input_type="passage"):
+    payload = {"model": PINECONE_EMBED_MODEL,
+               "inputs": [{"text": t[:2000]} for t in texts],
+               "parameters": {"input_type": input_type, "truncate": "END"}}
+    try:
+        data = _pinecone_post("/embed", payload)
+    except Exception:
+        # Connector path variants seen in the wild; try the inference prefix.
+        data = _pinecone_post("/inference/embed", payload)
+    return [row["values"] for row in data.get("data") or []]
+
+
+def _pinecone_data_base():
+    return PINECONE_INDEX_HOST or PINECONE_GATEWAY
+
+
+def _pinecone_search(query, k=5):
+    vec = _pinecone_embed([query], input_type="query")[0]
+    data = _pinecone_post(f"/indexes/{PINECONE_INDEX}/query", {
+        "vector": vec, "topK": k, "includeMetadata": True,
+        "namespace": PINECONE_NAMESPACE}, base=_pinecone_data_base())
+    out = []
+    for m in data.get("matches") or []:
+        meta = m.get("metadata") or {}
+        out.append({"fp": m.get("id"), "title": meta.get("title", ""),
+                    "summary_en": meta.get("summary_en", ""),
+                    "url": meta.get("url", ""), "date": meta.get("date", ""),
+                    "score": round(float(m.get("score") or 0), 3),
+                    "backend": "pinecone"})
+    return out
+
+
+def memory_search(query, k=5):
+    """Semantic recall over past finds. Pinecone when configured,
+    local TF-IDF otherwise (and as fallback if Pinecone errors)."""
+    if PINECONE_GATEWAY:
+        try:
+            return _pinecone_search(query, k)
+        except Exception as e:
+            log("pinecone_search_failed", error=str(e)[:200])
+    return _local_memory_search(query, k)
+
+
+def memory_upsert(candidates, date=None):
+    """Remember tonight's finds. Always written locally (fallback corpus);
+    also embedded + upserted to Pinecone when the connector is configured.
+    Returns {backend, remembered, pinecone_ok}."""
+    date = date or now_cst().strftime("%Y-%m-%d")
+    records = []
+    for c in candidates:
+        v = c.get("verification") or {}
+        records.append({
+            "id": str(c.get("fp") or fingerprint(c)),
+            "text": _find_text(c),
+            "meta": {"fp": str(c.get("fp") or ""), "title": c.get("title", "")[:220],
+                     "summary_en": (v.get("summary_en") or "")[:300],
+                     "url": c.get("url", ""), "date": date,
+                     "score_pts": c.get("total")}})
+    if not records:
+        return {"backend": memory_backend(), "remembered": 0,
+                "pinecone_ok": None}
+    DATA.mkdir(exist_ok=True)
+    known = {r["id"] for r in _memory_records()}
+    fresh = [r for r in records if r["id"] not in known]
+    if fresh:
+        with MEMORY_FILE.open("a", encoding="utf-8") as f:
+            for r in fresh:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    pinecone_ok = None
+    if PINECONE_GATEWAY:
+        try:
+            vectors = _pinecone_embed([r["text"] for r in records])
+            _pinecone_post(f"/indexes/{PINECONE_INDEX}/vectors/upsert", {
+                "namespace": PINECONE_NAMESPACE,
+                "vectors": [{"id": r["id"], "values": vec,
+                             "metadata": {k: ("" if val is None else val)
+                                          for k, val in r["meta"].items()}}
+                            for r, vec in zip(records, vectors)]},
+                base=_pinecone_data_base())
+            pinecone_ok = True
+        except Exception as e:
+            pinecone_ok = False
+            log("pinecone_upsert_failed", error=str(e)[:200])
+    return {"backend": memory_backend(), "remembered": len(fresh),
+            "pinecone_ok": pinecone_ok,
+            "total": len(known) + len(fresh)}
+
+
+def mark_possible_repeats(candidates, threshold=0.90):
+    """Flag finds that semantically repeat something remembered from an
+    earlier patrol (same story resurfacing under a new headline)."""
+    for c in candidates:
+        try:
+            hits = memory_search(_find_text(c), k=3)
+        except Exception:
+            hits = []
+        for h in hits:
+            if h.get("fp") and h["fp"] != c.get("fp") \
+                    and h.get("score", 0) >= threshold:
+                c["possible_repeat"] = {
+                    "title": h.get("summary_en") or h.get("title", ""),
+                    "url": h.get("url", ""), "date": h.get("date", ""),
+                    "similarity": h["score"], "backend": h.get("backend")}
+                break
+    return candidates
+
+
+# ---------------- Change detection: is the offer still alive? ----------------
+def extract_watch_signals(body):
+    """Key checkable signals on a watchlist page: stated amounts + dates."""
+    text = _page_text(body)
+    amounts = sorted({re.sub(r"\s+", " ", m).strip()
+                      for m in AMOUNT_RE.findall(text)})[:12]
+    dates = sorted({m.group(0) for m in DATE_RE.finditer(text)})[:12]
+    return {"amounts": amounts, "dates": dates}
+
+
+def check_watchlist(fetch_fn=None, snapshot=None, save=True):
+    """Re-check every WATCHLIST page against last patrol's snapshot.
+    Status per offer: alive / changed / gone / unknown. A single fetch
+    failure never reports gone — only consecutive failures do.
+    Returns (changes, snapshot) where changes lists what moved."""
+    fetch_fn = fetch_fn or (lambda u: fetch(u, timeout=10, retries=0))
+    if snapshot is None:
+        snapshot = _load_json_file(WATCH_SNAPSHOT_FILE, {})
+    changes, new_snapshot = [], {}
+    def probe(w):
+        try:
+            status, body, _ms, _att = fetch_fn(w["url"])
+        except Exception:
+            status, body = 0, b""
+        return w, status, body
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        results = list(ex.map(probe, WATCHLIST))
+    for w, status, body in results:
+        prev = snapshot.get(w["url"]) or {}
+        entry = {"title": w["title"], "url": w["url"],
+                 "checked_at": now_cst().isoformat(timespec="seconds")}
+        if status == 200:
+            signals = extract_watch_signals(body)
+            entry.update(signals=signals, fail_streak=0)
+            if not prev.get("signals"):
+                entry["status"] = "alive"  # first sighting: baseline
+            elif signals != prev["signals"]:
+                entry["status"] = "changed"
+                added = [a for a in signals["amounts"] + signals["dates"]
+                         if a not in prev["signals"]["amounts"]
+                         + prev["signals"]["dates"]]
+                removed = [a for a in prev["signals"]["amounts"]
+                           + prev["signals"]["dates"]
+                           if a not in signals["amounts"] + signals["dates"]]
+                changes.append({"title": w["title"], "url": w["url"],
+                                "kind": "changed", "added": added[:6],
+                                "removed": removed[:6]})
+            else:
+                entry["status"] = "alive"
+        else:
+            streak = int(prev.get("fail_streak") or 0) + 1
+            entry.update(signals=prev.get("signals"), fail_streak=streak)
+            entry["status"] = "gone" if streak >= 2 else "unknown"
+            if entry["status"] == "gone" and prev.get("status") != "gone":
+                changes.append({"title": w["title"], "url": w["url"],
+                                "kind": "gone", "added": [], "removed": []})
+        new_snapshot[w["url"]] = entry
+    if save:
+        DATA.mkdir(exist_ok=True)
+        WATCH_SNAPSHOT_FILE.write_text(
+            json.dumps(new_snapshot, ensure_ascii=False, indent=1),
+            encoding="utf-8")
+    return changes, new_snapshot
+
+
+# ---------------- Deadline calendar (.ics) ----------------
+def _ics_escape(text):
+    return (str(text or "").replace("\\", "\\\\").replace(";", "\\;")
+            .replace(",", "\\,").replace("\n", "\\n"))
+
+
+def build_ics(deadline_rows=None, saved=None):
+    """iCalendar of watchlist deadlines + saved finds with ISO deadlines,
+    each with a one-day-before reminder."""
+    rows = []
+    for d in (deadline_rows if deadline_rows is not None else deadlines()):
+        rows.append((d.get("title", ""), d.get("deadline", ""), d.get("url", "")))
+    for sfind in (saved if saved is not None else load_saved_finds()):
+        dl = str(sfind.get("deadline") or "")
+        if re.fullmatch(r"20\d{2}-\d{2}-\d{2}", dl):
+            rows.append((sfind.get("summary_en") or sfind.get("title", ""),
+                         dl, sfind.get("url", "")))
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
+             "PRODID:-//Shepherd Night Patrol//Hack-mas//EN",
+             "CALSCALE:GREGORIAN"]
+    seen = set()
+    for title, dl, url in rows:
+        if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", str(dl)):
+            continue
+        uid = hashlib.sha1(f"{title}|{dl}".encode()).hexdigest()[:16]
+        if uid in seen:
+            continue
+        seen.add(uid)
+        day = dl.replace("-", "")
+        lines += ["BEGIN:VEVENT", f"UID:{uid}@shepherd-night-patrol",
+                  f"DTSTAMP:{stamp}", f"DTSTART;VALUE=DATE:{day}",
+                  f"SUMMARY:{_ics_escape('Claim before it expires: ' + title)}",
+                  f"DESCRIPTION:{_ics_escape(url)}",
+                  "BEGIN:VALARM", "TRIGGER:-P1D", "ACTION:DISPLAY",
+                  f"DESCRIPTION:{_ics_escape(title + ' expires tomorrow')}",
+                  "END:VALARM", "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n"
+
+
 # ---------------- Ask Shepherd ----------------
 def _ask_context(state):
     cands = (state.get("candidates") or [])[:12]
@@ -1492,6 +1950,11 @@ def ask_shepherd(question, state, llm_fn=None):
     Always labels the data timestamp so stale answers look stale."""
     question = str(question or "").strip()[:500]
     ctx = _ask_context(state or {})
+    try:
+        ctx["memory_hits"] = memory_search(question, k=4)
+    except Exception:
+        ctx["memory_hits"] = []
+    ctx["memory_backend"] = memory_backend()
     answer, source = None, "local-rules"
     try:
         call = llm_fn or (lambda m, max_tokens=700:
@@ -1507,7 +1970,19 @@ def ask_shepherd(question, state, llm_fn=None):
         pass
     if not answer:
         answer = _ask_local(question, ctx)
+        hits = [h for h in ctx.get("memory_hits") or []
+                if h.get("score", 0) >= 0.25]
+        if hits and any(w in question.lower() for w in
+                        ["before", "remember", "history", "earlier", "seen",
+                         "repeat", "last week", "previously"]):
+            answer += "\n\nFrom semantic memory (" + ctx["memory_backend"] + "):\n" + \
+                "\n".join(f"- {h.get('summary_en') or h.get('title')} "
+                          f"({h.get('date') or 'earlier patrol'}, "
+                          f"similarity {h['score']})" for h in hits[:3])
     return {"answer": answer, "source": source,
+            "memory_backend": ctx.get("memory_backend"),
+            "memory_hits": ctx.get("memory_hits") or [],
+            "brain": brain_status(),
             "data_updated_at": ctx["data_updated_at"],
             "demo": ctx["demo"]}
 
@@ -1542,7 +2017,9 @@ def run_once(dry_run=False, no_issue=False):
             reflection = reflect()  # fresh verdicts recalibrate tonight
     seen = load_seen()
     log("patrol_start", sources=len(SOURCES))
-    candidates, health = patrol(seen, adjustments=reflection["adjustments"])
+    profile = load_profile()
+    candidates, health = patrol(seen, adjustments=reflection["adjustments"],
+                                profile=profile)
     save_seen(seen)
     dismissed = load_dismissed()
     if dismissed:
@@ -1569,10 +2046,28 @@ def run_once(dry_run=False, no_issue=False):
         verified_text, top, verified_error = verify_and_brief(candidates)
     if verified_error:
         errors.append(f"verifier unavailable: {verified_error}")
+    # Change detection: are watched offers still alive, terms unchanged?
+    progress_event("brief", "Morning Brief re-checking watched offers")
+    watch_snapshot = {}
+    try:
+        watch_changes, watch_snapshot = check_watchlist(save=not dry_run)
+    except Exception as e:
+        watch_changes = []
+        errors.append(f"watch check failed: {str(e)[:160]}")
+    # Semantic memory: flag repeats of earlier finds, then remember tonight.
+    memory_info = {"backend": memory_backend(), "remembered": 0}
+    if not dry_run:
+        try:
+            mark_possible_repeats(top)
+            memory_info = memory_upsert(candidates[:20])
+        except Exception as e:
+            errors.append(f"memory failed: {str(e)[:160]}")
     progress_event("brief", "Morning Brief compiling tonight's brief")
     brief = build_brief(candidates, health, verified_text, top,
                         reflection=reflection, verified_error=verified_error,
-                        owner_commands=owner_commands)
+                        owner_commands=owner_commands,
+                        changes=watch_changes, brain=brain_status(),
+                        memory=memory_info)
     date = now_cst().strftime("%Y-%m-%d")
     (DATA / f"brief-{date}.md").write_text(brief, encoding="utf-8")
     history_before = load_history()
@@ -1589,7 +2084,12 @@ def run_once(dry_run=False, no_issue=False):
                                        if 0 <= d["days_left"] <= 7)},
         "candidates": candidates[:30],
         "health": health,
-        "deadlines": deadlines(),
+        "deadlines": [{**d,
+                       "watch_status": (watch_snapshot.get(d["url"]) or {})
+                       .get("status", d.get("watch_status")),
+                       "checked_at": (watch_snapshot.get(d["url"]) or {})
+                       .get("checked_at", d.get("checked_at"))}
+                      for d in deadlines()],
         "alerts": deadline_alerts(),
         "source_health": source_health_summary(health, history_before),
         "history": history_before,
@@ -1598,6 +2098,10 @@ def run_once(dry_run=False, no_issue=False):
         "errors": errors,
         "owner_commands": owner_commands,
         "saved_finds": load_saved_finds(),
+        "brain": brain_status(),
+        "memory": memory_info,
+        "watch_changes": watch_changes,
+        "profile": profile,
     }
     issue_url = None
     if not dry_run and not no_issue:
@@ -1693,6 +2197,10 @@ def demo_state():
                            "cluster_sources": [s["source"], "AIHOT Picks", "HN free AI"],
                            "cluster_urls": ["https://example.com/"],
                            "corroboration": 2, "verification": verification,
+                           "profile_delta": 0,
+                           "why_for_you": profile_adjustment(
+                               {"title": s["title"], "signals": sc["signals"]},
+                               None)[1],
                            "evidence": s["evidence"]})
     candidates.sort(key=lambda c: -c["total"])
     health = [{"source": n, "layer": l,
@@ -1718,6 +2226,14 @@ def demo_state():
                         for d, n, t in [(21, 12, 2), (22, 18, 3), (23, 9, 1),
                                         (24, 22, 4), (25, 15, 2), (26, 27, 5)]],
             "brief": brief, "issue_url": None, "duration_s": 0,
+            "brain": {"status": "primary",
+                      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+                      "fallback_configured": True, "last_error": None},
+            "memory": {"backend": "pinecone", "remembered": 5, "total": 128},
+            "watch_changes": [{"title": "Render $15 credits redeem",
+                               "url": "https://render.com/", "kind": "changed",
+                               "added": ["$15 credits"], "removed": []}],
+            "profile": dict(DEFAULT_PROFILE),
             "errors": [], "pending_issue": False,
             "owner_commands": ["`save` applied: Northwind Cloud $200 credits "
                                "— tracking issue opened (demo)"],
@@ -1732,6 +2248,21 @@ def demo_state():
                 {"vote": "not_useful", "source": "HN free AI", "layer": "Community"},
                 {"vote": "not_useful", "source": "HN free AI", "layer": "Community"},
             ], save=False)}
+
+
+def export_demo_page():
+    """Static GitHub Pages demo: the real dashboard with labelled demo
+    state embedded, so judges can open it without Sprite auth. Live
+    actions (patrol/ask/vote) degrade to demo toasts in the page."""
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    state = json.dumps(demo_state(), ensure_ascii=False).replace("</", "<\\/")
+    inject = ("<script>window.__DEMO_STATE__=" + state + ";</script>\n")
+    html = html.replace("<script>\nconst $=", inject + "<script>\nconst $=", 1)
+    docs = ROOT / "docs"
+    docs.mkdir(exist_ok=True)
+    out = docs / "index.html"
+    out.write_text(html, encoding="utf-8")
+    return str(out)
 
 
 def run_demo():
@@ -1787,6 +2318,8 @@ def main():
     sub.add_parser("loop")
     sub.add_parser("reflect", help="review owner feedback, recalibrate scoring")
     sub.add_parser("demo", help="write labelled demo state for screenshots/video")
+    sub.add_parser("export-demo",
+                   help="write docs/index.html static demo for GitHub Pages")
     s = sub.add_parser("serve")
     s.add_argument("--port", type=int, default=8080)
     args = ap.parse_args()
@@ -1794,6 +2327,8 @@ def main():
         run_once(dry_run=args.dry_run, no_issue=args.no_issue)
     elif args.cmd == "demo":
         run_demo()
+    elif args.cmd == "export-demo":
+        print(export_demo_page())
     elif args.cmd == "reflect":
         print(json.dumps(reflect(), ensure_ascii=False, indent=1))
     elif args.cmd == "loop":
