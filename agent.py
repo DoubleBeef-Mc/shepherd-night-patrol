@@ -2877,14 +2877,75 @@ def box_status():
             "folder": BOX_FOLDER}
 
 
+# One short retry for a transient 5xx from the gateway/Box. A same-name
+# re-upload must not depend on Box's 409 conflict payload surviving the
+# Fly gateway (2026-12-27: first upload of brief-2026-12-27.md ok,
+# same-name re-upload came back a bare 500 with no body surfaced), so
+# _box_upload pre-checks the folder and uploads a new version directly;
+# the 409 path stays only as a fallback for races / >1000 folder entries.
+BOX_RETRY_DELAY_S = 0.5
+
+
+class BoxError(Exception):
+    """Box/gateway HTTP failure carrying the status code and a
+    response-body snippet, so /api/state and the patrol log say what
+    actually failed instead of a bare 'HTTP Error 500'."""
+
+    def __init__(self, code, body=""):
+        self.code = int(code or 0)
+        self.status = self.code
+        self.body = " ".join(str(body or "").split())[:4000]
+        snippet = self.body[:300]
+        super().__init__(f"Box HTTP {self.code}"
+                         + (f": {snippet}" if snippet else ""))
+
+
+def _box_error(e):
+    """HTTPError -> BoxError with its response body read. A BoxError
+    passes through unchanged (re-raise paths, tests)."""
+    if isinstance(e, BoxError):
+        return e
+    try:
+        raw = e.read() or b""
+    except Exception:
+        raw = b""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    return BoxError(getattr(e, "code", 0), raw)
+
+
+def _box_conflict_id(e):
+    """Existing-item id from a Box 409 context_info.conflicts payload,
+    or None when the gateway did not pass that payload through."""
+    try:
+        conflicts = (json.loads(_box_error(e).body or "{}")
+                     .get("context_info") or {})
+    except Exception:
+        return None
+    existing = conflicts.get("conflicts") or {}
+    if isinstance(existing, list):
+        existing = existing[0] if existing else {}
+    if isinstance(existing, dict) and existing.get("id"):
+        return str(existing["id"])
+    return None
+
+
 def _box_request(method, path, body=None, ctype="application/json",
                  timeout=30):
-    req = urllib.request.Request(
-        BOX_GATEWAY.rstrip("/") + path, data=body, method=method,
-        headers={"Content-Type": ctype})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
-    return json.loads(raw) if raw else {}
+    for attempt in (0, 1):
+        req = urllib.request.Request(
+            BOX_GATEWAY.rstrip("/") + path, data=body, method=method,
+            headers={"Content-Type": ctype})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+            return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            err = _box_error(e)
+            if attempt == 0 and 500 <= err.code < 600:
+                time.sleep(BOX_RETRY_DELAY_S)
+                continue
+            raise err from None
 
 
 def _box_folder_id():
@@ -2898,43 +2959,65 @@ def _box_folder_id():
             "POST", "/2.0/folders",
             json.dumps({"name": BOX_FOLDER, "parent": {"id": "0"}}).encode())
         return str(created["id"])
-    except urllib.error.HTTPError as e:
-        if e.code != 409:
-            raise
-        conflicts = (json.loads(e.read() or b"{}").get("context_info") or {})
-        folder = conflicts.get("conflicts") or {}
-        if folder.get("id"):
-            return str(folder["id"])
-        raise
+    except (BoxError, urllib.error.HTTPError) as e:
+        err = _box_error(e)
+        folder_id = _box_conflict_id(err) if err.code == 409 else None
+        if folder_id:
+            return folder_id
+        raise err from None
+
+
+def _box_existing_file_id(name, folder_id):
+    """Id of a same-name file already in the folder, or None. Checked
+    before uploading so a re-run goes straight to the new-version
+    endpoint instead of relying on a 409 conflict response."""
+    listing = _box_request(
+        "GET", f"/2.0/folders/{folder_id}/items?limit=1000")
+    for entry in listing.get("entries") or []:
+        if (entry.get("type") == "file" and entry.get("name") == name
+                and entry.get("id")):
+            return str(entry["id"])
+    return None
 
 
 def _box_upload(name, text, folder_id):
     """Multipart upload through the gateway. attributes MUST precede file
     (Box rejects metadata_after_file_contents otherwise). Same-name file
-    already there -> upload a new version of it instead."""
-    boundary = "shepherd" + hashlib.sha256(
-        (name + str(time.time())).encode()).hexdigest()[:24]
-    attrs = json.dumps({"name": name, "parent": {"id": folder_id}})
-    body = (f"--{boundary}\r\n"
-            'Content-Disposition: form-data; name="attributes"\r\n\r\n'
-            f"{attrs}\r\n--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="file"; '
-            f'filename="{name}"\r\nContent-Type: text/markdown\r\n\r\n'
-            ).encode() + text.encode() + f"\r\n--{boundary}--\r\n".encode()
-    ctype = f"multipart/form-data; boundary={boundary}"
-    try:
-        data = _box_request("POST", "/upload/files/content", body, ctype,
-                            timeout=60)
-    except urllib.error.HTTPError as e:
-        if e.code != 409:
-            raise
-        conflicts = (json.loads(e.read() or b"{}").get("context_info") or {})
-        existing = conflicts.get("conflicts") or {}
-        if not existing.get("id"):
-            raise
-        data = _box_request(
-            "POST", f"/upload/files/{existing['id']}/content", body, ctype,
-            timeout=60)
+    already there -> upload a new version of it (attributes carry only
+    the name, no parent); a 409 on a fresh upload falls back the same
+    way when its conflict payload names the existing file."""
+    def multipart(attrs):
+        boundary = "shepherd" + hashlib.sha256(
+            (name + str(time.time())).encode()).hexdigest()[:24]
+        body = (f"--{boundary}\r\n"
+                'Content-Disposition: form-data; name="attributes"\r\n\r\n'
+                f"{json.dumps(attrs)}\r\n--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="file"; '
+                f'filename="{name}"\r\nContent-Type: text/markdown\r\n\r\n'
+                ).encode() + text.encode() \
+            + f"\r\n--{boundary}--\r\n".encode()
+        return body, f"multipart/form-data; boundary={boundary}"
+
+    existing_id = _box_existing_file_id(name, folder_id)
+    if existing_id:
+        body, ctype = multipart({"name": name})
+        data = _box_request("POST", f"/upload/files/{existing_id}/content",
+                            body, ctype, timeout=60)
+    else:
+        body, ctype = multipart({"name": name,
+                                 "parent": {"id": folder_id}})
+        try:
+            data = _box_request("POST", "/upload/files/content", body,
+                                ctype, timeout=60)
+        except (BoxError, urllib.error.HTTPError) as e:
+            err = _box_error(e)
+            conflict_id = _box_conflict_id(err) if err.code == 409 else None
+            if not conflict_id:
+                raise err from None
+            body, ctype = multipart({"name": name})
+            data = _box_request(
+                "POST", f"/upload/files/{conflict_id}/content", body,
+                ctype, timeout=60)
     entry = (data.get("entries") or [data])[0]
     return entry
 
@@ -2958,10 +3041,12 @@ def box_sync_brief(brief, date=None):
         log("box_brief_uploaded", name=name, file_id=file_id)
         return result
     except Exception as e:
-        log("box_brief_failed", error=str(e)[:300])
+        # BoxError text carries the status code + response-body snippet;
+        # keep enough of it in both the log and /api/state to diagnose.
+        log("box_brief_failed", error=str(e)[:500])
         return {"configured": True, "status": "error", "uploaded": False,
                 "folder": BOX_FOLDER, "name": name,
-                "error": str(e)[:200]}
+                "error": str(e)[:500]}
 
 
 # ---------------- Deepgram voice brief ----------------

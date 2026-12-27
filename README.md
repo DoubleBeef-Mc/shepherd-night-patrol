@@ -89,7 +89,10 @@ different names, data and quotas, never mixed.
   not `2.0/files/content` — as multipart with the `attributes` part
   before the `file` part (Box rejects `metadata_after_file_contents`
   otherwise). Folder lookup/create uses `<BOX_GATEWAY>/2.0/folders`;
-  a same-day re-run uploads a new version of the same file. The
+  a same-day re-run first checks the folder for the same-name file and
+  uploads a new version of it directly (a 409 conflict response is only
+  a fallback), a transient 5xx is retried once, and failures report the
+  status code plus a response-body snippet. The
   gateway is the default in `agent.py` (connection-id suffix included,
   not a secret — the Box credential stays in Fly); override with
   `BOX_GATEWAY`, or set it empty to disable, in which case the

@@ -823,7 +823,9 @@ def test_box_not_configured_is_honest_noop(monkeypatch):
     assert result["uploaded"] is False
 
 
-def test_box_upload_attributes_before_file(monkeypatch):
+def _box_calls(monkeypatch, folder_entries, on_upload):
+    """Mock _box_request: root listing finds folder 42, the folder
+    listing returns folder_entries, uploads go to on_upload."""
     monkeypatch.setattr(agent, "BOX_GATEWAY",
                         "http://sprite.internal/v1/gateway/box/TESTID")
     calls = []
@@ -834,17 +836,162 @@ def test_box_upload_attributes_before_file(monkeypatch):
         if path.startswith("/2.0/folders/0/items"):
             return {"entries": [{"type": "folder", "id": "42",
                                  "name": agent.BOX_FOLDER}]}
-        return {"entries": [{"id": "777", "name": "brief-2026-12-27.md"}]}
+        if path.startswith("/2.0/folders/42/items"):
+            return {"entries": folder_entries}
+        return on_upload(method, path, body, ctype)
 
     monkeypatch.setattr(agent, "_box_request", fake_request)
+    return calls
+
+
+def test_box_upload_attributes_before_file(monkeypatch):
+    # First upload: folder has no same-name file yet (pre-check runs
+    # before the upload), so it creates the file with a parent.
+    calls = _box_calls(
+        monkeypatch, [],
+        lambda *a: {"entries": [{"id": "777",
+                                 "name": "brief-2026-12-27.md"}]})
     result = agent.box_sync_brief("# tonight", "2026-12-27")
     assert result["uploaded"] is True
     assert result["url"] == "https://app.box.com/file/777"
+    paths = [c[1] for c in calls]
+    assert paths.index("/2.0/folders/42/items?limit=1000") \
+        < paths.index("/upload/files/content")
+    assert not any(p.startswith("/upload/files/777") for p in paths)
     upload = [c for c in calls if c[1] == "/upload/files/content"][0]
     body = upload[2].decode()
     assert body.index('name="attributes"') < body.index('name="file"')
     assert '"parent": {"id": "42"}' in body
     assert "# tonight" in body
+
+
+def test_box_same_name_uploads_new_version_without_parent(monkeypatch):
+    # Same-name re-upload (the 2026-12-27 500): the pre-check finds the
+    # file and goes straight to the new-version endpoint, attributes
+    # carrying only the name — never the conflict-prone create path.
+    calls = _box_calls(
+        monkeypatch,
+        [{"type": "file", "id": "999", "name": "brief-2026-12-27.md"},
+         {"type": "file", "id": "111", "name": "brief-2026-12-26.md"}],
+        lambda *a: {"entries": [{"id": "999",
+                                 "name": "brief-2026-12-27.md"}]})
+    result = agent.box_sync_brief("# tonight v2", "2026-12-27")
+    assert result["uploaded"] is True
+    assert result["url"] == "https://app.box.com/file/999"
+    paths = [c[1] for c in calls]
+    assert "/upload/files/content" not in paths
+    upload = [c for c in calls
+              if c[1] == "/upload/files/999/content"][0]
+    body = upload[2].decode()
+    assert body.index('name="attributes"') < body.index('name="file"')
+    assert '"name": "brief-2026-12-27.md"' in body
+    assert '"parent"' not in body
+    assert "# tonight v2" in body
+
+
+def test_box_409_conflict_falls_back_to_new_version(monkeypatch):
+    # Pre-check missed it (race / long folder): a 409 whose payload
+    # names the existing file still lands as a new version, name-only.
+    conflict = _json.dumps({
+        "type": "error", "status": 409, "code": "item_name_in_use",
+        "context_info": {"conflicts": {
+            "type": "file", "id": "555",
+            "name": "brief-2026-12-27.md"}}})
+
+    def on_upload(method, path, body, ctype):
+        if path == "/upload/files/content":
+            raise agent.BoxError(409, conflict)
+        return {"entries": [{"id": "555",
+                             "name": "brief-2026-12-27.md"}]}
+
+    calls = _box_calls(monkeypatch, [], on_upload)
+    result = agent.box_sync_brief("# tonight v2", "2026-12-27")
+    assert result["uploaded"] is True
+    assert result["url"] == "https://app.box.com/file/555"
+    paths = [c[1] for c in calls]
+    assert paths.index("/upload/files/content") \
+        < paths.index("/upload/files/555/content")
+    version = [c for c in calls
+               if c[1] == "/upload/files/555/content"][0]
+    assert '"parent"' not in version[2].decode()
+
+
+def test_box_500_error_carries_status_and_response_body(monkeypatch):
+    def on_upload(method, path, body, ctype):
+        raise agent.BoxError(
+            500, '{"code": "internal_server_error", '
+                 '"message": "gateway exploded"}')
+
+    _box_calls(monkeypatch, [], on_upload)
+    result = agent.box_sync_brief("# brief", "2026-12-27")
+    assert result["status"] == "error" and result["uploaded"] is False
+    assert "500" in result["error"]
+    assert "gateway exploded" in result["error"]
+
+
+def test_box_request_retries_5xx_once_then_succeeds(monkeypatch):
+    monkeypatch.setattr(agent, "BOX_GATEWAY",
+                        "http://sprite.internal/v1/gateway/box/TESTID")
+    monkeypatch.setattr(agent, "BOX_RETRY_DELAY_S", 0)
+    calls = {"n": 0}
+
+    def fake(req, timeout=30):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(
+                req.full_url, 502, "Bad Gateway", {},
+                io.BytesIO(b'{"message": "upstream hiccup"}'))
+        return _Resp(200, b'{"entries": []}')
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    assert agent._box_request("GET", "/2.0/folders/0/items") == \
+        {"entries": []}
+    assert calls["n"] == 2
+
+
+def test_box_request_500_after_retry_reports_response_body(monkeypatch):
+    monkeypatch.setattr(agent, "BOX_GATEWAY",
+                        "http://sprite.internal/v1/gateway/box/TESTID")
+    monkeypatch.setattr(agent, "BOX_RETRY_DELAY_S", 0)
+    calls = {"n": 0}
+
+    def fake(req, timeout=30):
+        calls["n"] += 1
+        raise urllib.error.HTTPError(
+            req.full_url, 500, "Internal Server Error", {},
+            io.BytesIO(b'{"code": "internal_server_error", '
+                       b'"message": "gateway exploded"}'))
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    try:
+        agent._box_request("POST", "/upload/files/content", b"x")
+        raise AssertionError("should raise BoxError")
+    except agent.BoxError as e:
+        assert e.code == 500
+        assert "500" in str(e) and "gateway exploded" in str(e)
+    assert calls["n"] == 2  # retried exactly once
+
+
+def test_box_request_does_not_retry_409(monkeypatch):
+    monkeypatch.setattr(agent, "BOX_GATEWAY",
+                        "http://sprite.internal/v1/gateway/box/TESTID")
+    monkeypatch.setattr(agent, "BOX_RETRY_DELAY_S", 0)
+    calls = {"n": 0}
+
+    def fake(req, timeout=30):
+        calls["n"] += 1
+        raise urllib.error.HTTPError(
+            req.full_url, 409, "Conflict", {},
+            io.BytesIO(b'{"context_info": {"conflicts": {"id": "555"}}}'))
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    try:
+        agent._box_request("POST", "/upload/files/content", b"x")
+        raise AssertionError("should raise BoxError")
+    except agent.BoxError as e:
+        assert e.code == 409
+        assert agent._box_conflict_id(e) == "555"
+    assert calls["n"] == 1
 
 
 def test_box_failure_never_raises(monkeypatch):
