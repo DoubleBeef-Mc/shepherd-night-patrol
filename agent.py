@@ -86,16 +86,23 @@ PINECONE_GATEWAY = os.environ.get("PINECONE_GATEWAY",
 PINECONE_INDEX_HOST = os.environ.get("PINECONE_INDEX_HOST", "")
 PINECONE_INDEX = os.environ.get("PINECONE_INDEX", "shepherd-night-patrol")
 PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "__default__")
-# Box brief archive via its Sprites connector (partner connector). No
-# default gateway: the connection does not exist until the owner creates
-# and grants it, so BOX_GATEWAY must be set explicitly (the gateway_base_url
-# from `sprite-env connectors find box`, connection-id suffix included).
-# Unset = honestly "not configured" on the dashboard, patrol unaffected.
-# Verified gateway shape (Fly community, Hacksgiving): uploads go to
-# <gateway>/upload/files/content (not 2.0/files/content), multipart with
-# the attributes part BEFORE the file part; folder list/create use the
-# regular <gateway>/2.0/folders paths. The Box token never enters here.
-BOX_GATEWAY = os.environ.get("BOX_GATEWAY", "")
+# Box brief archive via its Sprites connector (partner connector).
+# Verified live on the Sprite 2026-12-27: owner registered a free Box
+# Individual account, granted the Fly Box connector to this Sprite
+# (name prefix shepherd-night-patrol), and a 72-source patrol uploaded
+# brief-2026-12-27.md (https://app.box.com/file/2681866026077).
+# Uploads go to <gateway>/upload/files/content (not 2.0/files/content),
+# multipart with the attributes part BEFORE the file part; folder
+# list/create use the regular <gateway>/2.0/folders paths. The Box
+# token never enters here. The connection id in the gateway is not a
+# secret (the credential stays in Fly); if the connector is ever
+# re-created, update the suffix here or override with BOX_GATEWAY.
+# Like the fallback gateway default, the default counts as configured:
+# it only resolves inside the Sprite, and locally the upload fails
+# honestly (status=error, patrol unaffected) instead of claiming an
+# archive that never happened. Set BOX_GATEWAY="" to disable.
+_BOX_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/box/TiyJa6-CzjurQXG0Cz0A9Q"
+BOX_GATEWAY = os.environ.get("BOX_GATEWAY", _BOX_DEFAULT_GATEWAY)
 BOX_FOLDER = os.environ.get("BOX_FOLDER", "Shepherd Night Patrol")
 # Patrol data older than this is labelled stale everywhere it shows.
 STALE_AFTER_S = int(os.environ.get("STALE_AFTER_S", str(30 * 3600)))

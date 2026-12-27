@@ -77,19 +77,20 @@ different names, data and quotas, never mixed.
   start command does), so a local run never claims the Pinecone backend;
   unconfigured or unreachable, a local TF-IDF index serves the same
   interface and the dashboard labels the backend (`pinecone` / `local`).
-- **Box connector** (Hack-mas partner connector, code ready — awaiting
-  the owner's Box sign-up and grant): each patrol archives the brief as
-  `brief-YYYY-MM-DD.md` in a `Shepherd Night Patrol` folder in the
-  owner's Box, and the brief/dashboard link the file. Uploads go through
-  the gateway at `<BOX_GATEWAY>/upload/files/content` — the connector's
-  upload path, not `2.0/files/content` — as multipart with the
-  `attributes` part before the `file` part (Box rejects
-  `metadata_after_file_contents` otherwise; gateway shape verified from
-  Fly's community reports of the Box connector). Folder lookup/create
-  uses `<BOX_GATEWAY>/2.0/folders`; a same-day re-run uploads a new
-  version of the same file. `BOX_GATEWAY` has no default and must be set
-  explicitly once the connection exists (`sprite-env connectors find
-  box` → `gateway_base_url`, connection-id suffix included); unset, the
+- **Box connector** (Hack-mas partner connector, verified live
+  2026-12-27): each patrol archives the brief as `brief-YYYY-MM-DD.md`
+  in a `Shepherd Night Patrol` folder in the owner's Box, and the
+  brief/dashboard link the file (first live upload:
+  `brief-2026-12-27.md`, https://app.box.com/file/2681866026077).
+  Uploads go through the gateway at
+  `<BOX_GATEWAY>/upload/files/content` — the connector's upload path,
+  not `2.0/files/content` — as multipart with the `attributes` part
+  before the `file` part (Box rejects `metadata_after_file_contents`
+  otherwise). Folder lookup/create uses `<BOX_GATEWAY>/2.0/folders`;
+  a same-day re-run uploads a new version of the same file. The
+  gateway is the default in `agent.py` (connection-id suffix included,
+  not a secret — the Box credential stays in Fly); override with
+  `BOX_GATEWAY`, or set it empty to disable, in which case the
   dashboard honestly shows "Box archive · not configured" and the
   patrol is unaffected. A Box failure is reported, never fatal.
 - All credentials are stored encrypted on Fly's organization side; the
@@ -315,8 +316,9 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    ```
    fly sprites exec -o mental-sa -s shepherd-night-patrol --no-port-forward -- sh -lc 'cd ~/shepherd-night-patrol && git pull; pkill -f "[w]atchdog.sh"; pkill -f "[a]gent.py serve"; pkill -f "[a]gent.py loop"; sleep 1; PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 setsid nohup bash watchdog.sh > data/watchdog.log 2>&1 < /dev/null & sleep 4; curl -s http://127.0.0.1:8080/healthz; echo'
    ```
-   The watchdog relaunches serve/loop if either dies (add
-   `BOX_GATEWAY=<gateway_base_url>` and optionally
+   The watchdog relaunches serve/loop if either dies (Box and the
+   fallback brain are defaults in `agent.py`, so no gateway env is
+   needed for them; add optionally
    `PROFILE_TOKEN=<owner token>` to the same command once Box is
    granted / profile protection is wanted — both are inherited by the
    children). `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
@@ -364,7 +366,7 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `PINECONE_INDEX_HOST` | unset | optional data-plane base override |
 | `PINECONE_NAMESPACE` | `__default__` | Documents API namespace (embeddings are local hashed TF vectors, 1024-dim) |
 | `BOUNTY_FEED_URL` / `BOUNTY_FEED_FALLBACK_URL` | dailybugbounties JSON / earn-now | bounty aggregator feeds (leads only) |
-| `BOX_GATEWAY` | unset (not configured) | Box connector gateway base from `sprite-env connectors find box`; set explicitly after the owner grants the connection, briefs then archive to Box |
+| `BOX_GATEWAY` | `http://sprite.internal/v1/gateway/box/TiyJa6-CzjurQXG0Cz0A9Q` | Box partner connector gateway; briefs archive to Box (verified live 2026-12-27); set empty to disable |
 | `BOX_FOLDER` | `Shepherd Night Patrol` | Box folder the briefs land in |
 | `PROFILE_TOKEN` | unset (profile writes open) | if set, profile writes need `X-Profile-Token` |
 | `STALE_AFTER_S` | `108000` (30h) | patrol data older than this is labelled stale |
@@ -440,7 +442,9 @@ the agent only counts down.
   body, Ask daily cap + feedback rate limit, optional `PROFILE_TOKEN`
   profile-write gate, and Box brief archiving through the partner
   connector gateway (`upload/files/content`, attributes before file,
-  same-day version upload) — code complete and unit-tested with a
-  mocked gateway; live Box upload awaits the owner's Box sign-up and
-  connector grant, dashboard shows not-configured until then. Unit
-  tests 66/66.
+  same-day version upload). Box then verified live the same day:
+  owner registered free Box Individual, granted the Fly Box connector
+  (prefix shepherd-night-patrol), watchdog restart with the gateway,
+  72-source patrol uploaded `brief-2026-12-27.md`
+  (https://app.box.com/file/2681866026077); the gateway is now the
+  `agent.py` default like the fallback brain. Unit tests 67/67.
