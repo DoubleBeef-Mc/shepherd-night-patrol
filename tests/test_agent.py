@@ -807,7 +807,7 @@ def test_fallback_brain_default_gateway_and_model():
 def test_box_default_gateway_counts_configured():
     # Box verified live on the Sprite 2026-12-27 (brief uploaded);
     # the default gateway must carry the connector connection-id suffix.
-    assert agent._BOX_DEFAULT_GATEWAY == "http://sprite.internal/v1/gateway/box/TiyJa6-CzjurQXG0Cz0A9Q"
+    assert agent._BOX_DEFAULT_GATEWAY == "http://sprite.internal/v1/gateway/box/TMANm-llWaQFk3Ks2g3IIg"
     assert agent.box_status()["configured"] is True
 
 

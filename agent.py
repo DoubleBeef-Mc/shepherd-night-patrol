@@ -102,7 +102,7 @@ PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "__default__")
 # it only resolves inside the Sprite, and locally the upload fails
 # honestly (status=error, patrol unaffected) instead of claiming an
 # archive that never happened. Set BOX_GATEWAY="" to disable.
-_BOX_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/box/TiyJa6-CzjurQXG0Cz0A9Q"
+_BOX_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/box/TMANm-llWaQFk3Ks2g3IIg"
 BOX_GATEWAY = os.environ.get("BOX_GATEWAY", _BOX_DEFAULT_GATEWAY)
 BOX_FOLDER = os.environ.get("BOX_FOLDER", "Shepherd Night Patrol")
 # Deepgram voice brief via its Sprites connector (partner connector).

@@ -408,7 +408,7 @@ dl.new Custom API brains, Pinecone, Box, Deepgram; name prefix
 | `PINECONE_INDEX_HOST` | unset | optional data-plane base override |
 | `PINECONE_NAMESPACE` | `__default__` | Documents API namespace (embeddings are local hashed TF vectors, 1024-dim) |
 | `BOUNTY_FEED_URL` / `BOUNTY_FEED_FALLBACK_URL` | dailybugbounties JSON / earn-now | bounty aggregator feeds (leads only) |
-| `BOX_GATEWAY` | `http://sprite.internal/v1/gateway/box/TiyJa6-CzjurQXG0Cz0A9Q` | Box partner connector gateway; briefs archive to Box (verified live 2026-12-27); set empty to disable |
+| `BOX_GATEWAY` | `http://sprite.internal/v1/gateway/box/TMANm-llWaQFk3Ks2g3IIg` | Box partner connector gateway; briefs archive to Box (verified live 2026-12-27); set empty to disable |
 | `BOX_FOLDER` | `Shepherd Night Patrol` | Box folder the briefs land in |
 | `PROFILE_TOKEN` | unset (profile writes open) | if set, profile writes need `X-Profile-Token` |
 | `STALE_AFTER_S` | `108000` (30h) | patrol data older than this is labelled stale |
