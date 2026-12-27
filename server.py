@@ -10,7 +10,12 @@ fields are validated and clipped in agent.record_feedback, and repeat
 votes from the same client for the same find are rejected.
 POST /api/ask answers questions from patrol state only (Ask Shepherd),
 rate-limited per client and globally so the public box cannot burn the
-model quota. GET /api/patrol/status carries live stage/events progress."""
+model quota. GET /api/patrol/status carries live stage/events progress.
+POST /api/voice/brief speaks the morning brief and POST /api/voice/ask
+transcribes a short recording into Ask Shepherd, both through the
+Deepgram connector gateway when DEEPGRAM_GATEWAY is set; unconfigured
+they answer 503 voice_not_configured, never fake audio or transcripts.
+Voice calls share a stricter rate limit (public quota guard)."""
 import hashlib, json, os, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,6 +37,11 @@ _ask_last = {}   # client hash -> last ask time
 _ask_window = []  # global ask timestamps (60s sliding window)
 _ask_day = []     # global ask timestamps (24h sliding window, quota guard)
 _feedback_last = {}  # client hash -> [timestamps] (verdict spam guard)
+VOICE_COOLDOWN_S = int(os.environ.get("VOICE_COOLDOWN_S", "15"))
+VOICE_GLOBAL_PER_DAY = int(os.environ.get("VOICE_GLOBAL_PER_DAY", "60"))
+VOICE_MAX_AUDIO = 2 * 1024 * 1024
+_voice_last = {}   # client hash -> last voice call time
+_voice_day = []    # global voice timestamps (24h quota guard)
 
 
 def _profile_authorized(headers):
@@ -66,6 +76,7 @@ def _live_state():
         box.pop("url", None)
         box["uploaded"] = False
     state["box"] = box
+    state["voice"] = agent.deepgram_status()
     state["freshness"] = agent.freshness(state)
     state["profile_protected"] = bool(os.environ.get("PROFILE_TOKEN", ""))
     return state
@@ -207,6 +218,70 @@ class Handler(BaseHTTPRequestHandler):
         result = agent.ask_shepherd(question, state)
         self._send(200, result)
 
+
+    def _voice_gate(self):
+        """Shared voice rate limit. Returns True when the call may go."""
+        now = time.time()
+        client = self._client_hash()
+        with _lock:
+            wait = VOICE_COOLDOWN_S - (now - _voice_last.get(client, 0))
+            if wait > 0:
+                self._send(429, {"error": "voice cooldown",
+                                 "retry_in_s": round(wait) + 1})
+                return False
+            _voice_day[:] = [t for t in _voice_day if now - t < 86400]
+            if len(_voice_day) >= VOICE_GLOBAL_PER_DAY:
+                self._send(429, {"error": "voice daily limit",
+                                 "retry_in_s": 3600})
+                return False
+            _voice_last[client] = now
+            _voice_day.append(now)
+        return True
+
+    def _voice_brief(self):
+        import agent
+        if not agent.DEEPGRAM_GATEWAY:
+            return self._send(503, {"error": "voice_not_configured",
+                                    "voice": agent.deepgram_status()})
+        if not self._voice_gate():
+            return
+        state = _live_state()
+        text = agent.brief_speech_text(state)
+        try:
+            audio, ctype = agent.deepgram_speak(text)
+        except Exception as e:
+            return self._send(502, {"error": "voice_failed",
+                                    "detail": str(e)[:200],
+                                    "text": text})
+        self._send(200, audio, ctype or "audio/mpeg")
+
+    def _voice_ask(self):
+        import agent
+        if not agent.DEEPGRAM_GATEWAY:
+            return self._send(503, {"error": "voice_not_configured",
+                                    "voice": agent.deepgram_status()})
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > VOICE_MAX_AUDIO:
+            return self._send(413, {"error": "audio too large (2 MB max)"})
+        audio = self.rfile.read(length)
+        if not self._voice_gate():
+            return
+        ctype = (self.headers.get("Content-Type") or "audio/webm")
+        ctype = ctype.split(";")[0].strip() or "audio/webm"
+        try:
+            transcript = agent.deepgram_transcribe(audio, ctype)
+        except Exception as e:
+            return self._send(502, {"error": "transcription_failed",
+                                    "detail": str(e)[:200]})
+        if not transcript:
+            return self._send(422, {"error": "no_speech_detected",
+                                    "transcript": ""})
+        state = _live_state()
+        result = agent.ask_shepherd(transcript[:500], state)
+        result["transcript"] = transcript
+        result["voice"] = agent.deepgram_status()
+        self._send(200, result)
+
     def _read_json(self, limit=8192):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
@@ -225,6 +300,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._feedback()
         if self.path == "/api/ask":
             return self._ask()
+        if self.path == "/api/voice/brief":
+            return self._voice_brief()
+        if self.path == "/api/voice/ask":
+            return self._voice_ask()
         if self.path == "/api/profile":
             if not _profile_authorized(self.headers):
                 return self._send(401, {"error": "profile token required"})

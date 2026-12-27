@@ -880,3 +880,66 @@ def test_live_state_reports_current_config(monkeypatch):
     assert state["brain"]["fallback_configured"] is True
     assert state["box"]["configured"] is bool(agent.BOX_GATEWAY)
     assert "stale" in state["freshness"]
+
+
+def test_deepgram_unconfigured_is_honest(monkeypatch):
+    monkeypatch.setattr(agent, "DEEPGRAM_GATEWAY", "")
+    status = agent.deepgram_status()
+    assert status["configured"] is False
+    assert status["status"] == "not_configured"
+    for call in (lambda: agent.deepgram_speak("hello"),
+                 lambda: agent.deepgram_transcribe(b"audio")):
+        try:
+            call()
+            raise AssertionError("should raise when unconfigured")
+        except RuntimeError as e:
+            assert "not configured" in str(e)
+
+
+def test_brief_speech_text_from_state():
+    state = {"stats": {"sources": 72, "sources_ok": 70},
+             "candidates": [{"total": 25, "title": "X credits",
+                             "verification": {
+                                 "summary_en": "X gives $200 credits.",
+                                 "pitfalls": ["card required"]}}],
+             "deadlines": [{"title": "Render credits", "days_left": 3}]}
+    text = agent.brief_speech_text(state)
+    assert "70 of 72" in text and "$200 credits" in text
+    assert "card required" in text and "3 days left" in text
+    empty = agent.brief_speech_text({})
+    assert "does not pad" in empty
+
+
+def test_deepgram_gateway_paths(monkeypatch):
+    import json as _json
+    json = _json
+    monkeypatch.setattr(agent, "DEEPGRAM_GATEWAY",
+                        "http://sprite.internal/v1/gateway/deepgram/TESTID")
+    calls = []
+
+    def fake(path, body, ctype, timeout=60):
+        calls.append((path, body, ctype))
+        if path.startswith("/v1/speak"):
+            return b"mp3bytes", "audio/mpeg"
+        return json.dumps({"results": {"channels": [
+            {"alternatives": [{"transcript": "What expires soonest?"}]}]}
+        }).encode(), "application/json"
+
+    monkeypatch.setattr(agent, "_deepgram_request", fake)
+    audio, ctype = agent.deepgram_speak("Good morning.")
+    assert audio == b"mp3bytes" and ctype == "audio/mpeg"
+    assert calls[0][0].startswith("/v1/speak?model=aura-2")
+    assert json.loads(calls[0][1]) == {"text": "Good morning."}
+    assert agent.deepgram_transcribe(b"webm", "audio/webm") == \
+        "What expires soonest?"
+    assert calls[1][0].startswith("/v1/listen?model=nova-3")
+    assert calls[1][2] == "audio/webm"
+
+
+def test_live_state_voice_status(monkeypatch):
+    import server
+    monkeypatch.setattr(agent, "DEEPGRAM_GATEWAY", "")
+    assert server._live_state()["voice"]["configured"] is False
+    monkeypatch.setattr(agent, "DEEPGRAM_GATEWAY",
+                        "http://sprite.internal/v1/gateway/deepgram/TESTID")
+    assert server._live_state()["voice"]["configured"] is True

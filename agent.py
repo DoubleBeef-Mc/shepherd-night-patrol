@@ -18,7 +18,8 @@ Usage:
   python3 agent.py demo           # labelled demo state, no network/model/issue
 """
 import argparse, gzip, hashlib, json, math, os, random, re, sys, threading, time
-from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
+from urllib.parse import (urljoin, urlparse, parse_qsl, urlencode,
+                          urlunparse, quote)
 from email.utils import parsedate_to_datetime
 import urllib.request, urllib.error
 import xml.etree.ElementTree as ET
@@ -104,6 +105,20 @@ PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "__default__")
 _BOX_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/box/TiyJa6-CzjurQXG0Cz0A9Q"
 BOX_GATEWAY = os.environ.get("BOX_GATEWAY", _BOX_DEFAULT_GATEWAY)
 BOX_FOLDER = os.environ.get("BOX_FOLDER", "Shepherd Night Patrol")
+# Deepgram voice brief via its Sprites connector (partner connector).
+# No default gateway: until the owner registers a Deepgram account,
+# grants the Fly Deepgram connector to this Sprite and sets
+# DEEPGRAM_GATEWAY from `sprite-env connectors find deepgram`, the
+# dashboard honestly shows voice as not configured and every voice
+# endpoint degrades with a labelled error instead of pretending.
+# Gateway shape per Fly's connector catalog (checked 2026-12-27):
+# prerecorded STT POST <gateway>/v1/listen, HTTP TTS POST
+# <gateway>/v1/speak, audio responses buffered, no realtime/websocket.
+# Not yet verified on this Sprite. The Deepgram key stays in Fly.
+DEEPGRAM_GATEWAY = os.environ.get("DEEPGRAM_GATEWAY", "")
+DEEPGRAM_STT_MODEL = os.environ.get("DEEPGRAM_STT_MODEL", "nova-3")
+DEEPGRAM_TTS_MODEL = os.environ.get("DEEPGRAM_TTS_MODEL",
+                                    "aura-2-thalia-en")
 # Patrol data older than this is labelled stale everywhere it shows.
 STALE_AFTER_S = int(os.environ.get("STALE_AFTER_S", str(30 * 3600)))
 EMBED_DIM = 1024  # must match the index embedding field dimension
@@ -2594,6 +2609,7 @@ def run_once(dry_run=False, no_issue=False):
         "brain": brain_status(),
         "memory": memory_info,
         "box": box,
+        "voice": deepgram_status(),
         "watch_changes": watch_changes,
         "profile": profile,
     }
@@ -2749,6 +2765,91 @@ def box_sync_brief(brief, date=None):
                 "error": str(e)[:200]}
 
 
+# ---------------- Deepgram voice brief ----------------
+def deepgram_status():
+    """Voice configuration, as the dashboard should show it."""
+    return {"configured": bool(DEEPGRAM_GATEWAY),
+            "status": "configured" if DEEPGRAM_GATEWAY else "not_configured",
+            "stt_model": DEEPGRAM_STT_MODEL,
+            "tts_model": DEEPGRAM_TTS_MODEL}
+
+
+def brief_speech_text(state, limit=900):
+    """A short spoken morning brief built only from patrol state:
+    strongest finds first, then the soonest deadline. No invented
+    numbers; an empty patrol says so."""
+    state = state or {}
+    stats = state.get("stats") or {}
+    top = [c for c in (state.get("candidates") or [])
+           if (c.get("total") or 0) >= 20][:3]
+    lines = ["Good morning. Shepherd Night Patrol reporting."]
+    if stats.get("sources"):
+        lines.append(
+            f"Last patrol covered {stats.get('sources_ok', '?')} of "
+            f"{stats['sources']} sources.")
+    if top:
+        lines.append(f"{len(top)} find{'s' if len(top) != 1 else ''} "
+                     "cleared the bar.")
+        for c in top:
+            v = c.get("verification") or {}
+            lines.append(v.get("summary_en") or c.get("title", "")[:140])
+            pitfalls = v.get("pitfalls") or []
+            if pitfalls:
+                lines.append("Watch out: " + "; ".join(pitfalls[:2]) + ".")
+    else:
+        lines.append("Nothing cleared the bar last patrol, "
+                     "and the Shepherd does not pad the brief.")
+    dl = [d for d in (state.get("deadlines") or [])
+          if d.get("days_left", 99) >= 0]
+    if dl:
+        d = dl[0]
+        lines.append(f"Soonest deadline: {d['title']}, "
+                     f"{d['days_left']} day{'s' if d['days_left'] != 1 else ''} left.")
+    lines.append("Full brief is in the GitHub issue and archived in Box.")
+    return " ".join(lines)[:limit]
+
+
+def _deepgram_request(path, body, ctype, timeout=60):
+    req = urllib.request.Request(
+        DEEPGRAM_GATEWAY.rstrip("/") + path, data=body, method="POST",
+        headers={"Content-Type": ctype})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(), r.headers.get_content_type()
+
+
+def deepgram_speak(text):
+    """TTS through the connector gateway. Returns (mp3_bytes, ctype).
+    Raises when unconfigured or the gateway fails; callers label it."""
+    if not DEEPGRAM_GATEWAY:
+        raise RuntimeError("Deepgram voice not configured")
+    text = str(text or "").strip()[:1200]
+    if not text:
+        raise ValueError("nothing to speak")
+    path = ("/v1/speak?model=" + quote(DEEPGRAM_TTS_MODEL)
+            + "&encoding=mp3")
+    audio, ctype = _deepgram_request(
+        path, json.dumps({"text": text}).encode(), "application/json")
+    if not audio:
+        raise RuntimeError("Deepgram returned no audio")
+    return audio, ctype or "audio/mpeg"
+
+
+def deepgram_transcribe(audio, ctype="audio/webm"):
+    """Prerecorded STT through the connector gateway. Returns the
+    transcript text (possibly empty). Raises when unconfigured."""
+    if not DEEPGRAM_GATEWAY:
+        raise RuntimeError("Deepgram voice not configured")
+    if not audio:
+        raise ValueError("no audio")
+    path = ("/v1/listen?model=" + quote(DEEPGRAM_STT_MODEL)
+            + "&smart_format=true&punctuate=true")
+    raw, _ = _deepgram_request(path, audio, ctype or "audio/webm")
+    data = json.loads(raw or b"{}")
+    alts = (((data.get("results") or {}).get("channels") or [{}])[0]
+            .get("alternatives") or [{}])
+    return str(alts[0].get("transcript") or "").strip()
+
+
 def demo_state():
     """Deterministic, clearly-labelled demo data for screenshots/video.
     No network, no model, no issue — it never masquerades as a real patrol."""
@@ -2886,6 +2987,9 @@ def demo_state():
             "memory": {"backend": "pinecone", "remembered": 5, "total": 128},
             "box": {"configured": False, "status": "not_configured",
                     "folder": "Shepherd Night Patrol", "uploaded": False},
+            "voice": {"configured": False, "status": "not_configured",
+                      "stt_model": "nova-3",
+                      "tts_model": "aura-2-thalia-en"},
             "watch_changes": [{"title": "Render $15 credits redeem",
                                "url": "https://render.com/", "kind": "changed",
                                "added": ["$15 credits"], "removed": []}],
