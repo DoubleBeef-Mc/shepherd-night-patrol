@@ -27,8 +27,48 @@ _last_finished = None
 _voted = set()  # (client hash, fingerprint) — one verdict per client per find
 ASK_COOLDOWN_S = int(os.environ.get("ASK_COOLDOWN_S", "10"))
 ASK_GLOBAL_PER_MIN = int(os.environ.get("ASK_GLOBAL_PER_MIN", "20"))
+ASK_GLOBAL_PER_DAY = int(os.environ.get("ASK_GLOBAL_PER_DAY", "200"))
 _ask_last = {}   # client hash -> last ask time
 _ask_window = []  # global ask timestamps (60s sliding window)
+_ask_day = []     # global ask timestamps (24h sliding window, quota guard)
+_feedback_last = {}  # client hash -> [timestamps] (verdict spam guard)
+
+
+def _profile_authorized(headers):
+    """Owner-profile writes: open until PROFILE_TOKEN is set in the
+    Sprite environment, then X-Profile-Token must match. The public
+    dashboard can still be browsed and voted on either way."""
+    token = os.environ.get("PROFILE_TOKEN", "")
+    return not token or headers.get("X-Profile-Token") == token
+
+
+def _live_state():
+    """State file plus live truth the file cannot know: whether the
+    fallback brain and Box are configured in THIS process, how stale
+    the patrol data is, and whether profile writes are token-gated.
+    Old patrol data must never misreport current configuration."""
+    import agent
+    if STATE.exists():
+        try:
+            state = json.loads(STATE.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+    else:
+        state = {"stats": {}, "candidates": [], "deadlines": [],
+                 "employees": [], "history": [], "alerts": []}
+    brain = dict(state.get("brain") or {})
+    brain["fallback_configured"] = bool(agent.FALLBACK_GATEWAY)
+    brain.setdefault("status", "primary")
+    state["brain"] = brain
+    box = dict(state.get("box") or {})
+    box.update(agent.box_status())
+    if not box["configured"]:
+        box.pop("url", None)
+        box["uploaded"] = False
+    state["box"] = box
+    state["freshness"] = agent.freshness(state)
+    state["profile_protected"] = bool(os.environ.get("PROFILE_TOKEN", ""))
+    return state
 
 
 def _run_patrol():
@@ -74,9 +114,7 @@ class Handler(BaseHTTPRequestHandler):
             import agent
             self._send(200, agent.demo_state())
         elif self.path == "/api/state":
-            body = STATE.read_bytes() if STATE.exists() else \
-                b'{"stats":{},"candidates":[],"deadlines":[],"employees":[],"history":[],"alerts":[]}'
-            self._send(200, body)
+            self._send(200, _live_state())
         elif self.path == "/api/reflection":
             import agent
             self._send(200, agent.reflect())
@@ -110,7 +148,11 @@ class Handler(BaseHTTPRequestHandler):
             import agent
             self._send(200, agent.load_profile())
         elif self.path == "/healthz":
-            self._send(200, b"ok", "text/plain")
+            # Alive either way; the body says whether patrol data is
+            # fresh, so a watchdog/monitor never mistakes stale for ok.
+            fresh = _live_state()["freshness"]
+            self._send(200, b"ok" if not fresh["stale"] else
+                       f"stale: {fresh['label']}".encode(), "text/plain")
         else:
             self._send(404, {"error": "not found"})
 
@@ -143,8 +185,13 @@ class Handler(BaseHTTPRequestHandler):
             if len(_ask_window) >= ASK_GLOBAL_PER_MIN:
                 return self._send(429, {"error": "ask rate limit",
                                         "retry_in_s": 60})
+            _ask_day[:] = [t for t in _ask_day if now - t < 86400]
+            if len(_ask_day) >= ASK_GLOBAL_PER_DAY:
+                return self._send(429, {"error": "ask daily limit",
+                                        "retry_in_s": 3600})
             _ask_last[client] = now
             _ask_window.append(now)
+            _ask_day.append(now)
         import agent
         if entry.get("demo"):
             state = agent.demo_state()
@@ -179,6 +226,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/ask":
             return self._ask()
         if self.path == "/api/profile":
+            if not _profile_authorized(self.headers):
+                return self._send(401, {"error": "profile token required"})
             entry = self._read_json()
             if entry is None:
                 return self._send(400, {"error": "invalid json"})
@@ -188,7 +237,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         # Optional owner profile rides along and personalizes scoring.
         entry = self._read_json()
-        if entry and isinstance(entry.get("profile"), dict):
+        if entry and isinstance(entry.get("profile"), dict) \
+                and _profile_authorized(self.headers):
             import agent
             agent.save_profile(entry["profile"])
         token = os.environ.get("PATROL_TOKEN", "")
@@ -223,12 +273,20 @@ class Handler(BaseHTTPRequestHandler):
             (self.client_address[0] if self.client_address else "").encode()
         ).hexdigest()[:16]
         with _lock:
+            now = time.time()
+            recent = [t for t in _feedback_last.get(client, [])
+                      if now - t < 60]
+            if len(recent) >= 20:
+                return self._send(429, {"error": "feedback rate limit",
+                                        "retry_in_s": 60})
+            _feedback_last[client] = recent + [now]
             if (client, fp) in _voted:
                 return self._send(409, {"error": "already voted on this find"})
             _voted.add((client, fp))
         try:
             import agent
-            if isinstance(entry.get("profile"), dict):
+            if isinstance(entry.get("profile"), dict) \
+                    and _profile_authorized(self.headers):
                 agent.save_profile(entry["profile"])
             agent.record_feedback(entry)
             reflection = agent.reflect()

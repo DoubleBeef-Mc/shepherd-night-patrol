@@ -797,3 +797,79 @@ def test_fallback_brain_default_gateway_and_model():
     assert agent._FALLBACK_DEFAULT_GATEWAY == "http://sprite.internal/v1/gateway/custom_api/Dyyudc3OpZx3pQCkU294Cg"
     assert agent.FALLBACK_MODEL == "deepseek/deepseek-v4.1-flash-1214"
     assert agent.brain_status()["fallback_configured"] is True
+
+
+def test_box_not_configured_is_honest_noop(monkeypatch):
+    monkeypatch.setattr(agent, "BOX_GATEWAY", "")
+    result = agent.box_sync_brief("# brief", "2026-12-27")
+    assert result["configured"] is False
+    assert result["status"] == "not_configured"
+    assert result["uploaded"] is False
+
+
+def test_box_upload_attributes_before_file(monkeypatch):
+    monkeypatch.setattr(agent, "BOX_GATEWAY",
+                        "http://sprite.internal/v1/gateway/box/TESTID")
+    calls = []
+
+    def fake_request(method, path, body=None, ctype="application/json",
+                     timeout=30):
+        calls.append((method, path, body, ctype))
+        if path.startswith("/2.0/folders/0/items"):
+            return {"entries": [{"type": "folder", "id": "42",
+                                 "name": agent.BOX_FOLDER}]}
+        return {"entries": [{"id": "777", "name": "brief-2026-12-27.md"}]}
+
+    monkeypatch.setattr(agent, "_box_request", fake_request)
+    result = agent.box_sync_brief("# tonight", "2026-12-27")
+    assert result["uploaded"] is True
+    assert result["url"] == "https://app.box.com/file/777"
+    upload = [c for c in calls if c[1] == "/upload/files/content"][0]
+    body = upload[2].decode()
+    assert body.index('name="attributes"') < body.index('name="file"')
+    assert '"parent": {"id": "42"}' in body
+    assert "# tonight" in body
+
+
+def test_box_failure_never_raises(monkeypatch):
+    monkeypatch.setattr(agent, "BOX_GATEWAY",
+                        "http://sprite.internal/v1/gateway/box/TESTID")
+
+    def boom(*a, **kw):
+        raise RuntimeError("gateway down")
+
+    monkeypatch.setattr(agent, "_box_request", boom)
+    result = agent.box_sync_brief("# brief", "2026-12-27")
+    assert result["status"] == "error" and result["uploaded"] is False
+
+
+def test_freshness_labels_stale(monkeypatch):
+    from datetime import datetime, timedelta
+    now = agent.now_cst()
+    fresh = agent.freshness(
+        {"updated_at": (now - timedelta(hours=2)).isoformat()}, now=now)
+    assert fresh["stale"] is False and "2h ago" in fresh["label"]
+    stale = agent.freshness(
+        {"updated_at": (now - timedelta(days=3)).isoformat()}, now=now)
+    assert stale["stale"] is True and "stale" in stale["label"]
+    assert agent.freshness({}, now=now)["stale"] is True
+
+
+def test_profile_token_gate(monkeypatch):
+    import server
+    monkeypatch.delenv("PROFILE_TOKEN", raising=False)
+    assert server._profile_authorized({}) is True
+    monkeypatch.setenv("PROFILE_TOKEN", "owner-only")
+    assert server._profile_authorized({}) is False
+    assert server._profile_authorized(
+        {"X-Profile-Token": "owner-only"}) is True
+
+
+def test_live_state_reports_current_config(monkeypatch):
+    import server
+    state = server._live_state()
+    # Fallback default gateway counts as configured even if the state
+    # file predates it; Box stays honestly unconfigured without env.
+    assert state["brain"]["fallback_configured"] is True
+    assert state["box"]["configured"] is bool(agent.BOX_GATEWAY)
+    assert "stale" in state["freshness"]

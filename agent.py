@@ -86,6 +86,19 @@ PINECONE_GATEWAY = os.environ.get("PINECONE_GATEWAY",
 PINECONE_INDEX_HOST = os.environ.get("PINECONE_INDEX_HOST", "")
 PINECONE_INDEX = os.environ.get("PINECONE_INDEX", "shepherd-night-patrol")
 PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "__default__")
+# Box brief archive via its Sprites connector (partner connector). No
+# default gateway: the connection does not exist until the owner creates
+# and grants it, so BOX_GATEWAY must be set explicitly (the gateway_base_url
+# from `sprite-env connectors find box`, connection-id suffix included).
+# Unset = honestly "not configured" on the dashboard, patrol unaffected.
+# Verified gateway shape (Fly community, Hacksgiving): uploads go to
+# <gateway>/upload/files/content (not 2.0/files/content), multipart with
+# the attributes part BEFORE the file part; folder list/create use the
+# regular <gateway>/2.0/folders paths. The Box token never enters here.
+BOX_GATEWAY = os.environ.get("BOX_GATEWAY", "")
+BOX_FOLDER = os.environ.get("BOX_FOLDER", "Shepherd Night Patrol")
+# Patrol data older than this is labelled stale everywhere it shows.
+STALE_AFTER_S = int(os.environ.get("STALE_AFTER_S", str(30 * 3600)))
 EMBED_DIM = 1024  # must match the index embedding field dimension
 # Which repo the brief issue goes to (owner/repo); override at deploy time
 BRIEF_REPO = os.environ.get("BRIEF_REPO", "DoubleBeef-Mc/cyber-shepherd")
@@ -2531,6 +2544,15 @@ def run_once(dry_run=False, no_issue=False):
                         memory=memory_info, bounties=bounties,
                         bounty_meta=bounty_meta)
     date = now_cst().strftime("%Y-%m-%d")
+    # Box archive (partner connector): sync the brief, then say so in it.
+    # Dry-run stays local; unconfigured Box is a labelled no-op.
+    box = box_status() if dry_run else box_sync_brief(brief, date)
+    if box.get("uploaded"):
+        brief += (f"\n\n_Archived in Box: [{box['name']}]({box['url']}) "
+                  f"in folder {box['folder']} (via the Box Sprites "
+                  "connector; the token never enters the Sprite)._")
+    elif box.get("status") == "error":
+        errors.append(f"Box archive failed: {box.get('error')}")
     (DATA / f"brief-{date}.md").write_text(brief, encoding="utf-8")
     history_before = load_history()
     state = {
@@ -2564,6 +2586,7 @@ def run_once(dry_run=False, no_issue=False):
         "saved_finds": load_saved_finds(),
         "brain": brain_status(),
         "memory": memory_info,
+        "box": box,
         "watch_changes": watch_changes,
         "profile": profile,
     }
@@ -2597,6 +2620,126 @@ def run_once(dry_run=False, no_issue=False):
         print(f"\nIssue: {issue_url}")
     return state
 
+
+
+def freshness(state, now=None):
+    """How old is the patrol data, honestly? stale past STALE_AFTER_S
+    (daily patrol, so >30h means a night was missed)."""
+    raw = (state or {}).get("updated_at")
+    try:
+        updated = datetime.fromisoformat(raw)
+        if updated.tzinfo is None:
+            updated = updated.replace(tzinfo=CST)
+    except Exception:
+        return {"updated_at": raw, "age_s": None, "stale": True,
+                "label": "no patrol data yet"}
+    now = now or now_cst()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=CST)
+    age = max(0, int((now - updated).total_seconds()))
+    if age < 3600:
+        label = f"last patrol {max(1, age // 60)}m ago"
+    elif age < 86400:
+        label = f"last patrol {age // 3600}h ago"
+    else:
+        label = f"last patrol {age // 86400}d ago"
+    stale = age > STALE_AFTER_S
+    return {"updated_at": raw, "age_s": age, "stale": stale,
+            "label": label + (" — stale, a night was missed" if stale else "")}
+
+
+def box_status():
+    """Box archive configuration, as the dashboard should show it."""
+    return {"configured": bool(BOX_GATEWAY),
+            "status": "configured" if BOX_GATEWAY else "not_configured",
+            "folder": BOX_FOLDER}
+
+
+def _box_request(method, path, body=None, ctype="application/json",
+                 timeout=30):
+    req = urllib.request.Request(
+        BOX_GATEWAY.rstrip("/") + path, data=body, method=method,
+        headers={"Content-Type": ctype})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+    return json.loads(raw) if raw else {}
+
+
+def _box_folder_id():
+    """Find (or create) the brief folder in the owner's Box root."""
+    listing = _box_request("GET", "/2.0/folders/0/items?limit=1000")
+    for entry in listing.get("entries") or []:
+        if entry.get("type") == "folder" and entry.get("name") == BOX_FOLDER:
+            return str(entry["id"])
+    try:
+        created = _box_request(
+            "POST", "/2.0/folders",
+            json.dumps({"name": BOX_FOLDER, "parent": {"id": "0"}}).encode())
+        return str(created["id"])
+    except urllib.error.HTTPError as e:
+        if e.code != 409:
+            raise
+        conflicts = (json.loads(e.read() or b"{}").get("context_info") or {})
+        folder = conflicts.get("conflicts") or {}
+        if folder.get("id"):
+            return str(folder["id"])
+        raise
+
+
+def _box_upload(name, text, folder_id):
+    """Multipart upload through the gateway. attributes MUST precede file
+    (Box rejects metadata_after_file_contents otherwise). Same-name file
+    already there -> upload a new version of it instead."""
+    boundary = "shepherd" + hashlib.sha256(
+        (name + str(time.time())).encode()).hexdigest()[:24]
+    attrs = json.dumps({"name": name, "parent": {"id": folder_id}})
+    body = (f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="attributes"\r\n\r\n'
+            f"{attrs}\r\n--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; '
+            f'filename="{name}"\r\nContent-Type: text/markdown\r\n\r\n'
+            ).encode() + text.encode() + f"\r\n--{boundary}--\r\n".encode()
+    ctype = f"multipart/form-data; boundary={boundary}"
+    try:
+        data = _box_request("POST", "/upload/files/content", body, ctype,
+                            timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code != 409:
+            raise
+        conflicts = (json.loads(e.read() or b"{}").get("context_info") or {})
+        existing = conflicts.get("conflicts") or {}
+        if not existing.get("id"):
+            raise
+        data = _box_request(
+            "POST", f"/upload/files/{existing['id']}/content", body, ctype,
+            timeout=60)
+    entry = (data.get("entries") or [data])[0]
+    return entry
+
+
+def box_sync_brief(brief, date=None):
+    """Archive tonight's brief in Box through the connector gateway.
+    Never raises: unconfigured or failing Box must not break the patrol,
+    and the returned status says exactly which happened."""
+    if not BOX_GATEWAY:
+        return {**box_status(), "uploaded": False}
+    date = date or now_cst().strftime("%Y-%m-%d")
+    name = f"brief-{date}.md"
+    try:
+        entry = _box_upload(name, brief, _box_folder_id())
+        file_id = str(entry.get("id") or "")
+        result = {"configured": True, "status": "uploaded",
+                  "uploaded": True, "folder": BOX_FOLDER, "name": name,
+                  "file_id": file_id,
+                  "url": f"https://app.box.com/file/{file_id}" if file_id else None,
+                  "synced_at": now_cst().isoformat(timespec="seconds")}
+        log("box_brief_uploaded", name=name, file_id=file_id)
+        return result
+    except Exception as e:
+        log("box_brief_failed", error=str(e)[:300])
+        return {"configured": True, "status": "error", "uploaded": False,
+                "folder": BOX_FOLDER, "name": name,
+                "error": str(e)[:200]}
 
 
 def demo_state():
@@ -2734,6 +2877,8 @@ def demo_state():
                       "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
                       "fallback_configured": True, "last_error": None},
             "memory": {"backend": "pinecone", "remembered": 5, "total": 128},
+            "box": {"configured": False, "status": "not_configured",
+                    "folder": "Shepherd Night Patrol", "uploaded": False},
             "watch_changes": [{"title": "Render $15 credits redeem",
                                "url": "https://render.com/", "kind": "changed",
                                "added": ["$15 credits"], "removed": []}],

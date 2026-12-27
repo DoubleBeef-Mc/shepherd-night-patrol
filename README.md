@@ -77,6 +77,21 @@ different names, data and quotas, never mixed.
   start command does), so a local run never claims the Pinecone backend;
   unconfigured or unreachable, a local TF-IDF index serves the same
   interface and the dashboard labels the backend (`pinecone` / `local`).
+- **Box connector** (Hack-mas partner connector, code ready — awaiting
+  the owner's Box sign-up and grant): each patrol archives the brief as
+  `brief-YYYY-MM-DD.md` in a `Shepherd Night Patrol` folder in the
+  owner's Box, and the brief/dashboard link the file. Uploads go through
+  the gateway at `<BOX_GATEWAY>/upload/files/content` — the connector's
+  upload path, not `2.0/files/content` — as multipart with the
+  `attributes` part before the `file` part (Box rejects
+  `metadata_after_file_contents` otherwise; gateway shape verified from
+  Fly's community reports of the Box connector). Folder lookup/create
+  uses `<BOX_GATEWAY>/2.0/folders`; a same-day re-run uploads a new
+  version of the same file. `BOX_GATEWAY` has no default and must be set
+  explicitly once the connection exists (`sprite-env connectors find
+  box` → `gateway_base_url`, connection-id suffix included); unset, the
+  dashboard honestly shows "Box archive · not configured" and the
+  patrol is unaffected. A Box failure is reported, never fatal.
 - All credentials are stored encrypted on Fly's organization side; the
   Sprite only holds gateway URLs. Calls carry no Authorization header —
   the gateway recognizes the Sprite's identity and attaches the
@@ -216,6 +231,21 @@ respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full
   cites remembered finds; possible repeats are chipped on the card.
 - **Fallback brain** — primary → fallback failover chain for every
   model call (Verifier and Ask alike), status shown in the footer.
+- **Freshness strip** — under the headline: last patrol (relative,
+  stale labelled stale past 30h), brain status with fallback readiness,
+  memory backend, and Box archive status/link. `/api/state` merges live
+  configuration over the state file so old patrol data never misreports
+  the fallback brain or Box; `/healthz` answers `ok` or
+  `stale: last patrol …`.
+- **Watchdog** — `watchdog.sh` keeps serve + loop alive: every 30s it
+  checks both processes and the `/healthz` answer, relaunching whichever
+  died (setsid, environment inherited). `run.sh` ends in the watchdog.
+- **Public-surface guards** — patrol trigger cooldown (1800s on the
+  public Sprite), Ask per-client cooldown + global per-minute and
+  per-day caps, feedback rate limit, and optional `PROFILE_TOKEN`:
+  unset, profile writes stay open as before; set, they need the
+  `X-Profile-Token` header (the dashboard prompts the owner once and
+  remembers it on the device).
 - **Calendar export** — `GET /api/calendar.ics` downloads watchlist
   deadlines plus saved finds as iCalendar events with day-before alarms.
 - **Judge tour** — `?tour=1` or the Judge tour button walks the
@@ -283,9 +313,13 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    as a regex still matches the real `python3 agent.py ...` process
    but not the literal `[a]gent.py` text in the shell's command line):
    ```
-   fly sprites exec -o mental-sa -s shepherd-night-patrol --no-port-forward -- sh -lc 'cd ~/shepherd-night-patrol && git pull; pkill -f "[a]gent.py serve"; pkill -f "[a]gent.py loop"; sleep 1; PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 setsid nohup python3 agent.py serve --port 8080 > data/serve.log 2>&1 < /dev/null & PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA setsid nohup python3 agent.py loop > data/loop.log 2>&1 < /dev/null & sleep 3; curl -s http://127.0.0.1:8080/healthz; echo'
+   fly sprites exec -o mental-sa -s shepherd-night-patrol --no-port-forward -- sh -lc 'cd ~/shepherd-night-patrol && git pull; pkill -f "[w]atchdog.sh"; pkill -f "[a]gent.py serve"; pkill -f "[a]gent.py loop"; sleep 1; PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 setsid nohup bash watchdog.sh > data/watchdog.log 2>&1 < /dev/null & sleep 4; curl -s http://127.0.0.1:8080/healthz; echo'
    ```
-   `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
+   The watchdog relaunches serve/loop if either dies (add
+   `BOX_GATEWAY=<gateway_base_url>` and optionally
+   `PROFILE_TOKEN=<owner token>` to the same command once Box is
+   granted / profile protection is wanted — both are inherited by the
+   children). `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
    the dashboard serves on the Sprite's URL, `/healthz` for health,
    `/api/state` for state. Use `sprite-env keep-awake --for 30m` as needed
    for long holds.
@@ -330,6 +364,12 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `PINECONE_INDEX_HOST` | unset | optional data-plane base override |
 | `PINECONE_NAMESPACE` | `__default__` | Documents API namespace (embeddings are local hashed TF vectors, 1024-dim) |
 | `BOUNTY_FEED_URL` / `BOUNTY_FEED_FALLBACK_URL` | dailybugbounties JSON / earn-now | bounty aggregator feeds (leads only) |
+| `BOX_GATEWAY` | unset (not configured) | Box connector gateway base from `sprite-env connectors find box`; set explicitly after the owner grants the connection, briefs then archive to Box |
+| `BOX_FOLDER` | `Shepherd Night Patrol` | Box folder the briefs land in |
+| `PROFILE_TOKEN` | unset (profile writes open) | if set, profile writes need `X-Profile-Token` |
+| `STALE_AFTER_S` | `108000` (30h) | patrol data older than this is labelled stale |
+| `ASK_GLOBAL_PER_DAY` | `200` | Ask Shepherd global daily cap |
+| `WATCHDOG_CHECK_S` | `30` | watchdog check interval |
 
 The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;
 the agent only counts down.
@@ -392,3 +432,15 @@ the agent only counts down.
   throttled CLI patrol progress. Unit tests 57/57; real dry-run:
   153 bounties scanned, top rows flagged honestly (fresh proposals
   capped below funded work).
+- Polish + reliability + Box round (2026-12-27): hero freshness strip
+  (last patrol / brain + fallback / memory / Box, stale labelled),
+  judge tour re-ordered to the demo script (pitch → crew → verified
+  finds → theatre → deadline+Ask → GitHub loop → bounties → two brains
+  → Sweater), `watchdog.sh` self-healing serve+loop, `/healthz` stale
+  body, Ask daily cap + feedback rate limit, optional `PROFILE_TOKEN`
+  profile-write gate, and Box brief archiving through the partner
+  connector gateway (`upload/files/content`, attributes before file,
+  same-day version upload) — code complete and unit-tested with a
+  mocked gateway; live Box upload awaits the owner's Box sign-up and
+  connector grant, dashboard shows not-configured until then. Unit
+  tests 66/66.
