@@ -6,7 +6,7 @@
 <meta name="description" content="Shepherd Night Patrol — a personal agent on a Fly Sprite that patrols free AI resources while you sleep.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Shepherd Night Patrol — Free AI resources, guarded while you sleep">
-<meta property="og:description" content="A personal agent living on a Fly Sprite: patrols 72 sources nightly (official-first), verifies free AI quotas against official terms, remembers finds in Pinecone vector memory (local hashed embeddings), and briefs you by morning. No keys in the Sprite.">
+<meta property="og:description" content="A personal agent living on a Fly Sprite: patrols 78 sources nightly (official-first, incl. official X accounts), verifies free AI quotas against official terms, remembers finds in Pinecone vector memory (local hashed embeddings), and briefs you by morning. No keys in the Sprite.">
 <meta property="og:image" content="https://raw.githubusercontent.com/DoubleBeef-Mc/shepherd-night-patrol/main/docs/dashboard-demo.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Shepherd Night Patrol — on a Fly Sprite">
@@ -550,7 +550,7 @@ body.sweater .sweater-banner{display:block}
     <div class="kicker">A personal agent, awake so you don't have to be</div>
     <h2>Free AI resources,<br>guarded <em>while you sleep.</em></h2>
     <p>One personal agent on a Fly Sprite: every night it patrols
-    <b>72 official and curated sources</b> for free AI quotas, credits and
+    <b>78 sources — official pages, official X accounts and curated picks</b> for free AI quotas, credits and
     tools, verifies the fine print, and leaves a brief by morning.
     <b>Free resources first — paid bounties on the side.</b></p>
     <div class="fresh-strip" id="fresh-strip" aria-label="Patrol freshness and agent status">
@@ -663,7 +663,7 @@ body.sweater .sweater-banner{display:block}
     </svg>
     <div class="scene-head">
       <h3>Patrol Map</h3>
-      <span class="live" id="map-live">72 sources · nightly</span>
+      <span class="live" id="map-live">78 sources · nightly</span>
     </div>
     <div class="legend">
       <span class="g"><i></i>New finds</span>
@@ -678,7 +678,7 @@ body.sweater .sweater-banner{display:block}
 <section class="story" aria-label="How the night patrol works">
   <div class="step" data-stage="patrol"><div class="no">01</div>
     <h3>Patrol</h3><div class="who">Night Owl</div>
-    <p>Sweeps 72 sources in parallel — official announcements first, curated picks for blind spots.</p></div>
+    <p>Sweeps 78 sources in parallel — official announcements and official X accounts first, curated picks for blind spots.</p></div>
   <div class="step" data-stage="prescreen"><div class="no">02</div>
     <h3>Pre-screen</h3><div class="who">Gold Sieve</div>
     <p>Six-dimension scoring. Only 20+ points move on; hype without evidence caps out below the bar.</p></div>
@@ -704,7 +704,7 @@ body.sweater .sweater-banner{display:block}
         <input id="q" type="search" placeholder="Search finds, sources, signals…  ( / )" aria-label="Search finds">
         <select id="layer" aria-label="Filter by layer">
           <option value="">All layers</option><option>Official</option>
-          <option>Curated</option><option>Aggregator</option><option>Community</option>
+          <option>X (Official)</option><option>Curated</option><option>Aggregator</option><option>Community</option>
         </select>
         <select id="minscore" aria-label="Minimum score">
           <option value="14">14+ pts</option><option value="20">20+ pts</option>
@@ -1073,7 +1073,7 @@ async function pollPatrol(){
   if(j.running||(j.events||[]).length){
     panel.classList.add("show");
     setStage(j.stage,j.crew);
-    const total=j.sources_total||72,done=j.sources_done||0;
+    const total=j.sources_total||78,done=j.sources_done||0;
     $("log-bar").style.width=(total?Math.round(100*done/total):0)+"%";
     $("map-live").textContent=j.running?`patrolling · ${done}/${total} sources`
       :`${total} sources · nightly`;
@@ -1089,7 +1089,7 @@ async function pollPatrol(){
   if(!j.running){
     clearInterval(patrolTimer);patrolTimer=null;
     const b=$("run-btn");b.disabled=false;b.textContent="Run patrol now";
-    clearStage();$("map-live").textContent="72 sources · nightly";
+    clearStage();$("map-live").textContent="78 sources · nightly";
     load();
     setTimeout(()=>panel.classList.remove("show"),9000);
   }
@@ -1567,7 +1567,7 @@ $("sweater-btn").addEventListener("click",()=>
 if(PARAMS.has("sweater")||store.get("shepherd-sweater",false))setSweater(true);
 /* ---- judge tour: 60-second guided walk ---- */
 const TOUR=[
-  [".hero","The pitch","Free AI resources, guarded while you sleep. One personal agent lives on a Fly Sprite and patrols 72 sources every night (official-first, curated picks for blind spots) — free resources first, paid bounties on the side. The strip under the headline shows last patrol, brain, memory, Box and voice status, stale labelled stale."],
+  [".hero","The pitch","Free AI resources, guarded while you sleep. One personal agent lives on a Fly Sprite and patrols 78 sources every night (official-first, incl. six official X accounts, curated picks for blind spots) — free resources first, paid bounties on the side. The strip under the headline shows last patrol, brain, memory, Box and voice status, stale labelled stale."],
   [".story","Four-person crew","Night Owl patrols, Gold Sieve pre-screens with six-dimension scoring behind a relevance hard gate, Verifier quotes official-page evidence, Morning Brief opens a GitHub issue. Hype without evidence caps out below the bar."],
   ["#cands","Verified finds","Verifier does not take the headline's word for it: each find carries an English summary, evidence quoted from the official page, pitfalls up front, and a why-for-you line. Possible repeats are flagged from Pinecone vector memory (local hashed embeddings). On a quiet night this panel shows dated recent verified finds, or watched offers still claimable — never filler dressed as new."],
   ["#run-btn","Watch it work","Run patrol now and the theatre lights up: crew cards, story steps, map dots and a live log as Night Owl sweeps the sources one by one."],

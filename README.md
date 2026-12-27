@@ -28,7 +28,7 @@ never auto-publishes.
 
 | Crew | Role | What they do |
 |---|---|---|
-| Night Owl | Patrol | Patrols 72 sources in parallel (official announcement layer first + curated picks for blind spots + community leads), fingerprint dedupe, only reports what's new |
+| Night Owl | Patrol | Patrols 78 sources in parallel (official announcement layer first + official X accounts + curated picks for blind spots + community leads), fingerprint dedupe, only reports what's new |
 | Gold Sieve | Pre-screen | Six-dimension scoring (value / timeliness / threshold / credibility / risk / novelty, 0–5 each) behind a relevance hard gate: no real offer signal (free quota / credits / tokens / trial), marketing catalogue copy, or an offer-free blog post caps at 19 no matter how official; at most 2 finds per vendor enter verification; red-line words are dropped outright |
 | Verifier | Verify | Fetches each 20+ lead's official page plus its pricing/terms links, quotes evidence sentences verbatim, and only then asks the model to judge from that evidence: English one-line summary, quota, confidence, pitfalls, deadline. No evidence or no model means extractive, clearly-labelled unverified — never invented numbers |
 | Morning Brief | Brief | Clusters into new finds / 14–19 pt titles / expiring-soon countdown / source health and opens a GitHub issue; when there's nothing new it says so — no filler. It also reads the owner's `approve` / `dismiss` / `save` commands from brief-issue comments and executes them |
@@ -137,12 +137,29 @@ respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full
 
 ## Intelligence pipeline
 
-- **72 sources, official-first** — 67 official vendor layers (model labs,
+- **78 sources, official-first** — 67 official vendor layers (model labs,
   inference clouds, dev platforms, databases, GitHub release feeds for
   Ollama / vLLM / llama.cpp / Transformers / Qwen / DeepSeek, plus Chinese
-  vendor pages), AIHOT curated picks for blind spots, HN/V2EX community
-  leads and two aggregators. Page sources extract keyword-bearing headline
-  anchors with real links, not just page titles.
+  vendor pages), 6 official X accounts (@OpenAI, @AnthropicAI,
+  @GoogleDeepMind, @xai, @MistralAI, @huggingface), AIHOT curated picks
+  for blind spots, HN/V2EX community leads and two aggregators. Page
+  sources extract keyword-bearing headline anchors with real links, not
+  just page titles.
+- **X (Official) leads** — vendors often announce free credits on X first,
+  and there is no X API key in the Sprite, so each account is one keyless
+  Keenable public-search query per patrol (`site:x.com/<handle>/status
+  free credits launch <month year>`, at most 6 queries/round,
+  `max_results=3`, request starts spaced out — the shared egress IP stays
+  polite). Only status links from an allowlist of official handles at
+  most 7 days old survive; fan accounts and years-old posts that search
+  returns are dropped. Post text comes from `publish.twitter.com/oembed`
+  when it answers (verified live 2026-12-27; the syndication endpoint
+  answered 403 and is not used), else the search snippet, labelled as
+  such. An X post is a lead, never proof: Verifier follows the post's own
+  links back to the vendor's official site for evidence, and without
+  official-page evidence the find stays unverified at low confidence.
+  Keenable/oembed failures mark that X source down inside the same 90s
+  patrol-pool deadline as every other source.
 - **Clustering & dedupe** — tracking parameters are stripped, fingerprints
   dedupe exact repeats, then title-token Jaccard + vendor/amount matching
   merges the same story from several sources into one cluster.
@@ -530,3 +547,13 @@ the agent only counts down.
   serve smoke with a candidates=0 state shows the watched fallback
   and "1 day left"; dashboard JS renders quiet/recent/today states
   in a DOM harness.
+- X (Official) round (2026-12-27): six official X accounts
+  (@OpenAI, @AnthropicAI, @GoogleDeepMind, @xai, @MistralAI,
+  @huggingface) join the patrol — 72 → 78 sources. Keyless Keenable
+  public search, at most 6 queries/round at `max_results=3` with spaced
+  request starts; only allowlisted official status links ≤7 days old
+  survive, full text via oembed (syndication answered 403, unused),
+  snippet fallback labelled, Verifier evidence from the post's linked
+  official site. Live probe: all 6 queries answered 200 (one transient
+  retry), 0 fresh official posts that day — honestly empty, not padded.
+  Unit tests 100/100.

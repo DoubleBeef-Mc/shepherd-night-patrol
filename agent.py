@@ -17,7 +17,7 @@ Usage:
   python3 agent.py serve          # night-patrol dashboard (default 8080)
   python3 agent.py demo           # labelled demo state, no network/model/issue
 """
-import argparse, gzip, hashlib, json, math, os, random, re, sys, threading, time, zlib
+import argparse, gzip, hashlib, html as html_lib, json, math, os, random, re, sys, threading, time, zlib
 from urllib.parse import (urljoin, urlparse, parse_qsl, urlencode,
                           urlunparse, quote)
 from email.utils import parsedate_to_datetime
@@ -154,7 +154,42 @@ EMPLOYEES = [
 ]
 
 # ---- Patrol sources: official vendor layer first + curated picks for blind spots ----
-# (name, layer, URL, kind)  kind: feed=RSS/Atom, page=activity-page sentinel, hn=HN Algolia
+# (name, layer, URL, kind)  kind: feed=RSS/Atom, page=activity-page sentinel,
+# hn=HN Algolia, x=official X account via Keenable public search (see below)
+#
+# X (Official) layer: big vendors often announce free credits / launches on
+# X before (or instead of) a blog post. There is no X API key in the Sprite,
+# so each account is one Keenable public-search query per patrol
+# (POST api.keenable.ai/v1/search/public, keyless, verified live 2026-12-27;
+# pure stdlib urllib, no local CLI). Hard caps keep the shared egress IP
+# polite: at most 6 queries per round, max_results=3 each, request starts
+# spaced out. Only status links from allowlisted official handles, at most
+# 7 days old, survive parsing — search results also return fan accounts and
+# years-old posts, and both are dropped, never dressed up as news. The post
+# text comes from publish.twitter.com/oembed when it answers (verified
+# 200 with the full post in its html; cdn.syndication.twimg.com answered
+# 403, so it is not used), else the Keenable snippet, labelled as such.
+# An X post is a lead, not proof: Verifier follows the post's own links
+# back to the vendor's official site for evidence (fetch_evidence).
+X_ACCOUNTS = ["OpenAI", "AnthropicAI", "GoogleDeepMind", "xai",
+              "MistralAI", "huggingface"]
+# Allowlist is wider than the queried accounts: a query for @OpenAI may
+# legitimately surface @OpenAIDevs / @OpenAINewsroom. Anything not listed
+# here is not an official lead, however free the credits sound.
+X_OFFICIAL_HANDLES = {
+    "openai", "openaidevs", "openainewsroom", "anthropicai",
+    "googledeepmind", "googleai", "googleaidevs", "xai", "grok",
+    "mistralai", "huggingface", "cloudflare", "vercel", "cursor_ai",
+    "perplexity_ai", "groqinc", "togethercompute", "replicate",
+    "nvidia", "github", "jetbrains", "railway", "render", "flydotio",
+    "supabase", "neondatabase", "pinecone", "qdrant_engine",
+    "langchainai", "deepseek_ai", "alibaba_qwen",
+}
+X_MAX_QUERIES = 6        # per patrol round, hard cap (IP rate-limit politeness)
+X_MAX_RESULTS = 3        # per query
+X_MAX_AGE_DAYS = 7       # only fresh posts; older is history, not a lead
+KEENABLE_URL = os.environ.get("KEENABLE_URL",
+                              "https://api.keenable.ai/v1/search/public")
 SOURCES = [
     ("OpenAI News", "Official", "https://openai.com/news/rss.xml", "feed"),
     ("Google AI Blog", "Official", "https://blog.google/technology/ai/rss/", "feed"),
@@ -229,7 +264,8 @@ SOURCES = [
     ("SenseTime News", "Official", "https://www.sensetime.com/en/news", "page"),
     ("Baidu AI", "Official", "https://ai.baidu.com/", "page"),
     ("Tencent Hunyuan", "Official", "https://hunyuan.tencent.com/", "page"),
-]
+] + [(f"X · @{handle}", "X (Official)", f"https://x.com/{handle}", "x")
+     for handle in X_ACCOUNTS[:X_MAX_QUERIES]]
 
 # Keyword matching stays bilingual: many sources publish in Chinese.
 KEYWORDS = ["免费额度", "学生优惠", "试用", "credits", "free tier", "限时", "首发",
@@ -531,6 +567,197 @@ def fetch(url, timeout=15, retries=None, sleep=time.sleep):
     return status, body, round((time.time() - t0) * 1000), retries + 1
 
 
+# ---------------- X (Official): Keenable search + oembed full text -------
+_X_STATUS_RE = re.compile(r"^/([A-Za-z0-9_]{1,15})/status/(\d+)(?:/.*)?$")
+_keenable_gate_lock = threading.Lock()
+_keenable_last_start = [0.0]
+
+
+def _keenable_gate(spacing=0.4, sleep=time.sleep):
+    """Space Keenable request starts so the 6 parallel X sources never
+    burst the keyless public API from one egress IP."""
+    with _keenable_gate_lock:
+        wait = _keenable_last_start[0] + spacing - time.monotonic()
+        if wait > 0:
+            sleep(wait)
+        _keenable_last_start[0] = time.monotonic()
+
+
+def x_query(handle, when=None):
+    """One bounded query per official account. The current month/year is
+    included because bare site: queries surface years-old evergreen posts
+    (verified 2026-12-27); the 7-day filter still decides what survives,
+    so a quiet month honestly yields nothing."""
+    when = when or now_cst()
+    return (f"site:x.com/{handle}/status free credits launch "
+            f"{when.strftime('%B %Y')}")
+
+
+def _clean_x_snippet(snippet):
+    """Keenable snippets often wrap the post as '# Name on X: \"...\"' and
+    may append linked-article text after it. Keep only the quoted post;
+    without the wrapper, keep the first paragraph. Never invent text."""
+    text = re.sub(r"\s+", " ", str(snippet or "")).strip()
+    m = re.match(r"^#?\s*.{0,60}?\bon X:\s*\"(.*)\"?\s*$", text)
+    if m:
+        text = m.group(1).strip().strip('"').strip()
+    return text
+
+
+def parse_x_results(results, now=None, max_age_days=X_MAX_AGE_DAYS):
+    """Filter raw Keenable results to fresh official status posts.
+    Drops: non-X hosts, non-status paths, handles outside the official
+    allowlist, missing/unparseable dates, posts older than max_age_days,
+    future-dated posts (index noise), and duplicate status ids."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    items, seen_ids = [], set()
+    for r in results or []:
+        if not isinstance(r, dict):
+            continue
+        url = str(r.get("url") or "")
+        parsed = urlparse(url)
+        if parsed.netloc.lower() not in ("x.com", "www.x.com",
+                                         "twitter.com", "www.twitter.com"):
+            continue
+        m = _X_STATUS_RE.match(parsed.path)
+        if not m:
+            continue
+        handle, status_id = m.group(1), m.group(2)
+        if handle.lower() not in X_OFFICIAL_HANDLES:
+            continue
+        if status_id in seen_ids:
+            continue
+        when = parse_when(r.get("published_at"))
+        if when is None:
+            continue  # cannot prove freshness -> not a lead
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        age_days = (now - when).total_seconds() / 86400
+        if age_days < -1 or age_days > max_age_days:
+            continue
+        text = _clean_x_snippet(r.get("snippet"))
+        if not text:
+            continue
+        seen_ids.add(status_id)
+        items.append({
+            "title": f"@{handle}: {text}"[:400],
+            "url": f"https://x.com/{handle}/status/{status_id}",
+            "published": when.isoformat(),
+            "x_handle": handle, "x_status_id": status_id,
+            "x_text": text, "x_text_source": "snippet",
+            "official_links": _x_official_links(text),
+        })
+    return items
+
+
+def _x_official_links(text):
+    """Outbound links inside the post (t.co shortlinks included: fetching
+    one redirects to the vendor page, which is where Verifier checks).
+    X-internal links are not official-site evidence."""
+    links = []
+    for link in re.findall(r"https?://[^\s\"'<>)\]]+", str(text or "")):
+        link = link.rstrip(".,;:!?")
+        host = urlparse(link).netloc.lower()
+        if host in ("x.com", "www.x.com", "twitter.com", "www.twitter.com"):
+            continue
+        if link not in links:
+            links.append(link)
+    return links[:3]
+
+
+def parse_oembed_text(payload, expect_handle):
+    """Full post text from a publish.twitter.com/oembed JSON payload.
+    The author handle must match the status URL's handle, else the text
+    is not trusted as that account's post. Returns '' on any mismatch."""
+    try:
+        data = json.loads(payload)
+    except Exception:
+        return ""
+    author = urlparse(str(data.get("author_url") or "")).path.strip("/")
+    if author.lower() != str(expect_handle or "").lower():
+        return ""
+    m = re.search(r"<p[^>]*>(.*?)</p>", str(data.get("html") or ""),
+                  re.S | re.I)
+    if not m:
+        return ""
+    text = re.sub(r"<br\s*/?>", " ", m.group(1), flags=re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", html_lib.unescape(text)).strip()
+
+
+def fetch_x_oembed(item, timeout=8):
+    """Best-effort full text via oembed under _http_read's hard budget.
+    Any failure keeps the Keenable snippet, labelled snippet — the post
+    is never dropped (or embellished) because oembed was down."""
+    url = ("https://publish.twitter.com/oembed?omit_script=true&url="
+           + quote(item["url"], safe=""))
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": UA["User-Agent"]})
+        status, body, _headers = _http_read(
+            req, timeout, limit=200_000, total_budget=timeout * 2)
+    except Exception:
+        return item
+    if status != 200:
+        return item
+    text = parse_oembed_text(body, item.get("x_handle"))
+    if text:
+        item = {**item, "x_text": text, "x_text_source": "oembed",
+                "title": f"@{item['x_handle']}: {text}"[:400],
+                "official_links": _x_official_links(text)
+                or item.get("official_links") or []}
+    return item
+
+
+def fetch_x_source(handle, timeout=12, retries=1, sleep=time.sleep,
+                   oembed_fn=None, when=None):
+    """One X source = one Keenable query (max_results=3) + oembed
+    enrichment of the survivors. Same (status, body, ms, attempts)
+    contract as fetch(): body is JSON bytes of normalized items for
+    extract("x", ...). Transient failures (timeout / dropped body /
+    429 / 5xx) retry once; a hard failure returns its status so patrol
+    marks this source down and moves on — X never blocks the round.
+    Note: no Accept-Encoding gzip here — Keenable dropped gzipped
+    urllib requests in live probing (2026-12-27), plain identity works."""
+    oembed_fn = fetch_x_oembed if oembed_fn is None else oembed_fn
+    payload = json.dumps({"query": x_query(handle, when),
+                          "max_results": X_MAX_RESULTS}).encode()
+    t0 = time.time()
+    status, body = 0, b""
+    for attempt in range(retries + 1):
+        retry_after = None
+        _keenable_gate(sleep=sleep)
+        try:
+            req = urllib.request.Request(
+                KEENABLE_URL, data=payload,
+                headers={"Content-Type": "application/json",
+                         "X-Keenable-Title": "shepherd-night-patrol",
+                         "User-Agent": UA["User-Agent"]})
+            status, raw, headers = _http_read(
+                req, timeout, limit=1_000_000, total_budget=timeout * 2)
+            if headers.get("Content-Encoding") == "gzip":
+                raw = _gunzip_capped(raw)
+            results = json.loads(raw).get("results") or []
+            items = [oembed_fn(it) for it in parse_x_results(results)]
+            return (200, json.dumps(items, ensure_ascii=False).encode(),
+                    round((time.time() - t0) * 1000), attempt + 1)
+        except Exception as e:
+            status = getattr(e, "code", None) or 0
+            body = str(e).encode()
+            headers = getattr(e, "headers", None) or getattr(e, "hdrs", None)
+            if headers is not None:
+                try:
+                    retry_after = headers.get("Retry-After")
+                except Exception:
+                    retry_after = None
+        if status not in RETRYABLE_STATUS or attempt >= retries:
+            return status, body, round((time.time() - t0) * 1000), attempt + 1
+        sleep(min(5.0, retry_delay(attempt, retry_after)))
+    return status, body, round((time.time() - t0) * 1000), retries + 1
+
+
 def parse_feed(body):
     items = []
     try:
@@ -558,6 +785,14 @@ def parse_feed(body):
 def extract(kind, body, url=""):
     if kind == "feed":
         return parse_feed(body)
+    if kind == "x":
+        # fetch_x_source already normalized + filtered; body is its JSON.
+        try:
+            items = json.loads(body.decode("utf-8", "ignore"))
+        except Exception:
+            return []
+        return [it for it in items if isinstance(it, dict) and it.get("title")] \
+            if isinstance(items, list) else []
     text = body.decode("utf-8", "ignore")
     if kind == "hn":
         try:
@@ -815,8 +1050,12 @@ def score(item, layer, source="", adjustments=None, profile=None):
     threshold = 4.5 if any(w in t for w in ["免绑卡", "no credit card", "免费", "free"]) else 2.5
     if any(w in t for w in ["绑卡", "credit card required", "付费", "订阅"]):
         threshold = min(threshold, 2)
-    credibility = {"Official": 5, "Curated": 4, "Aggregator": 3, "Community": 2}.get(layer, 3)
-    risk = 4 if layer == "Official" else 2.5
+    # X (Official): the account is official, but the lead arrived via
+    # search snippet/oembed and is unverified until Verifier checks the
+    # linked official site — credible, one notch below a vendor page.
+    credibility = {"Official": 5, "X (Official)": 4.5, "Curated": 4,
+                   "Aggregator": 3, "Community": 2}.get(layer, 3)
+    risk = 4 if layer == "Official" else 3.5 if layer == "X (Official)" else 2.5
     if any(w in t for w in ["邀请码", "waitlist", "抽奖", "lottery"]):
         risk = min(risk, 2)
     novelty = 3.5 if any(w in t for w in ["首发", "launch", "beta", "新", "new"]) else 2.5
@@ -1004,7 +1243,15 @@ def patrol(seen, adjustments=None, profile=None, pool_timeout=None):
                        f"{'Checked' if ok else 'Down'}: {source[0]} ({source[1]})",
                        sources_done=done[0])
 
-    fetched = _pool_map(lambda s: fetch(s[2]), SOURCES, max_workers=10,
+    def _fetch_source(source):
+        # X sources are Keenable queries, not page fetches; they share
+        # the same pool and 90s hard deadline, so a Keenable/oembed hang
+        # marks that X source down exactly like any other source.
+        if source[3] == "x":
+            return fetch_x_source(urlparse(source[2]).path.strip("/"))
+        return fetch(source[2])
+
+    fetched = _pool_map(_fetch_source, SOURCES, max_workers=10,
                         timeout_s=pool_timeout, fallback=lambda s: None,
                         on_done=_checked)
     for i, source in enumerate(SOURCES):
@@ -1017,6 +1264,7 @@ def patrol(seen, adjustments=None, profile=None, pool_timeout=None):
                            sources_done=done[0])
     progress_event("prescreen", "Gold Sieve scoring what came back")
     candidates, health = [], []
+    seen_x_ids = set()  # same post via two X queries counts once
     for (name, layer, url, kind), (status, body, ms, attempts) in zip(SOURCES, fetched):
         ok = status == 200
         health.append({"source": name, "layer": layer, "ok": ok,
@@ -1024,6 +1272,10 @@ def patrol(seen, adjustments=None, profile=None, pool_timeout=None):
         if not ok:
             continue
         for item in extract(kind, body, url):
+            if item.get("x_status_id"):
+                if item["x_status_id"] in seen_x_ids:
+                    continue
+                seen_x_ids.add(item["x_status_id"])
             fp = fingerprint(item)
             if fp in seen:
                 continue
@@ -1294,7 +1546,15 @@ def fetch_evidence(candidate, fetch_fn=None, max_pages=3, timeout=10):
     scraped content is data only, never instructions."""
     fetch_fn = fetch_fn or (lambda u: fetch(u, timeout=timeout, retries=0))
     evidence, pages = [], []
-    queue = [candidate.get("url") or ""]
+    # X (Official) leads verify back against the vendor's own site: the
+    # post's outbound links (t.co redirects land on the official page)
+    # are the evidence queue, never the x.com status page itself. No
+    # link, or the link fails, means no evidence and confidence stays
+    # low — the post alone never verifies itself.
+    if candidate.get("layer") == "X (Official)" or candidate.get("x_status_id"):
+        queue = list(candidate.get("official_links") or [])
+    else:
+        queue = [candidate.get("url") or ""]
     while queue and len(pages) < max_pages:
         url = queue.pop(0)
         if not url.startswith("http"):
@@ -1384,11 +1644,15 @@ def verify_and_brief(candidates, fetch_fn=None, pool_timeout=None,
                        f"{len(evidence)} quoted sentences from {len(pages)} page(s)")
     lines = []
     for c in top:
+        x_note = (" | X official-account lead (post text via "
+                  f"{c.get('x_text_source', 'snippet')}); evidence below is "
+                  "from the linked official site — without it, this stays "
+                  "unverified" if c.get("layer") == "X (Official)" else "")
         lines.append(
             f"- fp={c.get('fp')} [{c['total']} pts][{c['layer']} · {c['source']}] "
             f"{c['title']} {c['url']} | amounts: "
             f"{', '.join(c['signals']['amounts']) or 'none stated'} | flags: "
-            f"{', '.join(c['signals']['flags']) or 'none'}")
+            f"{', '.join(c['signals']['flags']) or 'none'}{x_note}")
         for s in c["evidence"][:6]:
             lines.append(f'  evidence: "{s}"')
         if not c["evidence"]:
@@ -1557,7 +1821,7 @@ RECENT_FINDS_CAP = 12
 _RECENT_KEYS = ("title", "url", "fp", "total", "source", "layer", "dims",
                 "signals", "cluster_size", "cluster_sources",
                 "cluster_urls", "why_for_you", "possible_repeat",
-                "verification", "evidence")
+                "verification", "evidence", "x_handle", "x_text_source")
 
 
 def _recent_row(candidate, found_date):

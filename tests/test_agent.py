@@ -1438,3 +1438,169 @@ def test_run_once_total_budget_degrades_but_writes_state(tmp_path,
     assert state["stats"]["candidates"] == 1
     assert any("time budget" in e for e in state["errors"])
     assert state["candidates"][0]["verification"]["verified"] is False
+
+
+# ---- X (Official) layer: Keenable search + oembed (2026-12-27) ----
+from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+
+_X_NOW = _dt(2026, 12, 27, 12, 0, tzinfo=_tz.utc)
+
+
+def _x_result(handle="OpenAI", status_id="2001", days_ago=1, snippet=None,
+              url=None):
+    when = _X_NOW - _td(days=days_ago)
+    return {"title": f"{handle} on X",
+            "url": url or f"https://x.com/{handle}/status/{status_id}?lang=en",
+            "snippet": snippet if snippet is not None else
+            '# OpenAI on X: "Free $50 in API credits for new developers, '
+            'no credit card required. Claim at https://t.co/abc123"',
+            "published_at": when.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def test_x_sources_six_official_accounts_capped():
+    x = [s for s in agent.SOURCES if s[3] == "x"]
+    assert len(x) == 6 == agent.X_MAX_QUERIES
+    assert all(s[1] == "X (Official)" for s in x)
+    assert len(agent.SOURCES) == 78
+    q = agent.x_query("OpenAI", when=_X_NOW)
+    assert q == "site:x.com/OpenAI/status free credits launch December 2026"
+    assert agent.X_MAX_RESULTS == 3 and agent.X_MAX_AGE_DAYS == 7
+
+
+def test_parse_x_results_official_fresh_only():
+    results = [
+        _x_result(),                                            # keep
+        _x_result(handle="OpenAIDevs", status_id="2002"),       # keep: sub-acct
+        _x_result(handle="free_credits_fan", status_id="2003"),  # drop: fan
+        _x_result(status_id="2004", days_ago=30),               # drop: stale
+        _x_result(status_id="2005", days_ago=-5),               # drop: future
+        _x_result(status_id="2001"),                            # drop: dupe id
+        {"url": "https://docs.x.com/free-credits", "snippet": "free",
+         "published_at": "2026-12-26T00:00:00Z"},               # drop: not X
+        {"url": "https://x.com/OpenAI", "snippet": "free credits",
+         "published_at": "2026-12-26T00:00:00Z"},               # drop: profile
+        {"url": "https://x.com/OpenAI/status/2006",
+         "snippet": "free credits"},                            # drop: no date
+    ]
+    items = agent.parse_x_results(results, now=_X_NOW)
+    assert [i["x_status_id"] for i in items] == ["2001", "2002"]
+    first = items[0]
+    assert first["url"] == "https://x.com/OpenAI/status/2001"  # lang stripped
+    assert first["x_text_source"] == "snippet"
+    assert "Free $50 in API credits" in first["title"]
+    assert "# OpenAI on X" not in first["title"]  # wrapper stripped
+    assert first["official_links"] == ["https://t.co/abc123"]
+
+
+def test_parse_oembed_text_author_must_match():
+    payload = _json.dumps({
+        "author_url": "https://x.com/OpenAI",
+        "html": '<blockquote><p lang="en">Free credits &amp; launch day<br>'
+                '<a href="https://t.co/xyz">https://t.co/xyz</a></p>'
+                '&mdash; OpenAI</blockquote>'})
+    assert agent.parse_oembed_text(payload, "OpenAI") == \
+        "Free credits & launch day https://t.co/xyz"
+    assert agent.parse_oembed_text(payload, "AnthropicAI") == ""
+    assert agent.parse_oembed_text("not json", "OpenAI") == ""
+
+
+def test_fetch_x_source_query_shape_and_oembed_enrich(monkeypatch):
+    calls = []
+
+    def fake_http_read(req, timeout, limit=None, total_budget=None):
+        calls.append(req)
+        body = _json.dumps({"results": [_x_result(
+            days_ago=0)]}).encode()
+        # published_at relative to real now for the live parse path
+        import datetime as _d
+        fresh = _x_result()
+        fresh["published_at"] = _d.datetime.now(_tz.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        body = _json.dumps({"results": [fresh]}).encode()
+        return 200, body, {}
+
+    monkeypatch.setattr(agent, "_http_read", fake_http_read)
+    monkeypatch.setattr(agent, "_keenable_gate", lambda sleep=None: None)
+    status, body, _ms, attempts = agent.fetch_x_source(
+        "OpenAI", sleep=lambda s: None,
+        oembed_fn=lambda it: {**it, "x_text_source": "oembed"})
+    assert status == 200 and attempts == 1
+    req = calls[0]
+    assert req.full_url == "https://api.keenable.ai/v1/search/public"
+    sent = _json.loads(req.data)
+    assert sent["max_results"] == 3
+    assert sent["query"].startswith("site:x.com/OpenAI/status free credits")
+    assert req.headers.get("X-keenable-title") == "shepherd-night-patrol"
+    items = agent.extract("x", body)
+    assert len(items) == 1 and items[0]["x_text_source"] == "oembed"
+
+
+def test_fetch_x_source_down_degrades_not_hangs(monkeypatch):
+    monkeypatch.setattr(agent, "_keenable_gate", lambda sleep=None: None)
+
+    def boom(req, timeout, limit=None, total_budget=None):
+        raise TimeoutError("keenable drip")
+
+    monkeypatch.setattr(agent, "_http_read", boom)
+    status, _body, _ms, attempts = agent.fetch_x_source(
+        "xai", sleep=lambda s: None)
+    assert status == 0 and attempts == 2  # one bounded retry, then down
+
+    def forbidden(req, timeout, limit=None, total_budget=None):
+        raise urllib.error.HTTPError(req.full_url, 403, "no", {}, None)
+
+    monkeypatch.setattr(agent, "_http_read", forbidden)
+    status, _body, _ms, attempts = agent.fetch_x_source(
+        "xai", sleep=lambda s: None)
+    assert status == 403 and attempts == 1  # 403 is an answer, no retry
+
+
+def test_patrol_x_lead_scores_and_dedupes(monkeypatch):
+    monkeypatch.setattr(agent, "SOURCES", [
+        ("X · @OpenAI", "X (Official)", "https://x.com/OpenAI", "x"),
+        ("X · @AnthropicAI", "X (Official)", "https://x.com/AnthropicAI", "x"),
+        ("Down X", "X (Official)", "https://x.com/xai", "x")])
+    import datetime as _d
+    fresh = _x_result()
+    fresh["published_at"] = _d.datetime.now(_tz.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+    item = agent.parse_x_results([fresh])[0]
+    body = _json.dumps([item]).encode()
+
+    def fake_fetch_x(handle):
+        if handle == "xai":
+            return 0, b"keenable down", 5, 2
+        return 200, body, 5, 1  # same post via both queries
+
+    monkeypatch.setattr(agent, "fetch_x_source", fake_fetch_x)
+    candidates, health = agent.patrol(set(), pool_timeout=5)
+    assert len(candidates) == 1  # status-id dedupe across X sources
+    cand = candidates[0]
+    assert cand["layer"] == "X (Official)" and cand["total"] >= 20
+    assert cand["dims"]["credibility"] == 4.5
+    by_name = {h["source"]: h for h in health}
+    assert by_name["Down X"]["ok"] is False  # down, patrol unaffected
+    assert by_name["X · @OpenAI"]["ok"] is True
+
+
+def test_x_evidence_comes_from_official_site_not_post():
+    cand = {"title": "@OpenAI: free credits https://t.co/abc123",
+            "url": "https://x.com/OpenAI/status/2001",
+            "layer": "X (Official)", "x_status_id": "2001",
+            "official_links": ["https://t.co/abc123"]}
+    fetched = []
+
+    def fake_fetch(url):
+        fetched.append(url)
+        return 200, (b"<html><body><p>New developers receive $50 in free "
+                     b"credits, no credit card required to claim.</p>"
+                     b"</body></html>"), 5, 1
+
+    evidence, pages = agent.fetch_evidence(cand, fetch_fn=fake_fetch)
+    assert fetched == ["https://t.co/abc123"]  # never the x.com page
+    assert pages == ["https://t.co/abc123"]
+    assert any("$50 in free credits" in s for s in evidence)
+    # No outbound link: no evidence, honestly unverified downstream.
+    evidence, pages = agent.fetch_evidence(
+        {**cand, "official_links": []}, fetch_fn=fake_fetch)
+    assert evidence == [] and pages == []
