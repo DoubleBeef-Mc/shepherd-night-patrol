@@ -13,8 +13,9 @@ rate-limited per client and globally so the public box cannot burn the
 model quota. GET /api/patrol/status carries live stage/events progress.
 POST /api/voice/brief speaks the morning brief and POST /api/voice/ask
 transcribes a short recording into Ask Shepherd, both through the
-Deepgram connector gateway (default in agent.py, TTS verified live
-2026-12-27; STT code-ready awaiting a human recording); disabled
+Deepgram connector gateway (default in agent.py; TTS and STT both
+verified live 2026-12-27, STT human-tested with a real recording);
+disabled
 they answer 503 voice_not_configured, never fake audio or transcripts.
 Voice calls share a stricter rate limit (public quota guard)."""
 import hashlib, json, os, threading, time
@@ -45,6 +46,25 @@ _voice_last = {}   # client hash -> last voice call time
 _voice_day = []    # global voice timestamps (24h quota guard)
 
 
+def _parse_content_length(headers):
+    """Content-Length as a safe int: missing/invalid/negative -> 0,
+    so a malformed header can never crash a handler into a bare 500."""
+    try:
+        return max(0, int(headers.get("Content-Length") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _prune_client_map(mapping, now, max_age, cap=4096):
+    """Bound per-client rate-limit maps on the public surface: drop
+    entries older than their window once the map grows large."""
+    if len(mapping) <= cap:
+        return
+    for key in [k for k, v in mapping.items()
+                if not isinstance(v, (int, float)) or now - v > max_age]:
+        mapping.pop(key, None)
+
+
 def _profile_authorized(headers):
     """Owner-profile writes: open until PROFILE_TOKEN is set in the
     Sprite environment, then X-Profile-Token must match. The public
@@ -67,6 +87,29 @@ def _live_state():
     else:
         state = {"stats": {}, "candidates": [], "deadlines": [],
                  "employees": [], "history": [], "alerts": []}
+    if not isinstance(state, dict):
+        state = {}
+    for key in ("candidates", "recent_finds", "employees", "history",
+                "bounties", "saved_finds", "watch_changes", "errors"):
+        if not isinstance(state.get(key), list):
+            state[key] = []
+    if not isinstance(state.get("stats"), dict):
+        state["stats"] = {}
+    # Countdowns are live truth, not patrol-time truth: recompute
+    # deadlines/alerts/watched offers for today (watch status comes
+    # from the snapshot file inside agent.deadlines), so a state file
+    # from yesterday never shows "2 days left" a day late — and a
+    # state file that predates recent_finds still gets the watched
+    # fallback on first pull, before any new patrol runs.
+    try:
+        live_deadlines = agent.deadlines()
+        state["deadlines"] = live_deadlines
+        state["alerts"] = agent.deadline_alerts(live_deadlines)
+        state["watched_offers"] = agent.watched_offers(live_deadlines)
+        state["stats"]["expiring_soon"] = sum(
+            1 for d in live_deadlines if 0 <= d["days_left"] <= 7)
+    except Exception:
+        state.setdefault("watched_offers", [])
     brain = dict(state.get("brain") or {})
     brain["fallback_configured"] = bool(agent.FALLBACK_GATEWAY)
     brain.setdefault("status", "primary")
@@ -104,6 +147,8 @@ def _run_patrol():
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 60  # a stalled client must not pin a thread forever
+
     def log_message(self, *a):
         pass
 
@@ -112,25 +157,45 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(body).encode()
         elif isinstance(body, str):
             body = body.encode()
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if getattr(self, "_head_only", False):
+                return
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # visitor closed the tab; nothing to fix server-side
+
+    def do_HEAD(self):
+        self._head_only = True
+        self.do_GET()
 
     def do_GET(self):
-        if self.path.split("?")[0] in ("/", "/index.html"):
+        try:
+            self._get()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:  # labelled JSON, never a bare drop
+            print(f"GET {self.path} failed: {e}", flush=True)
+            self._send(500, {"error": "dashboard error",
+                             "detail": str(e)[:200]})
+
+    def _get(self):
+        route = self.path.split("?")[0]
+        if route in ("/", "/index.html"):
             self._send(200, (WEB / "index.html").read_bytes(),
                        "text/html; charset=utf-8")
-        elif self.path == "/api/demo":
+        elif route == "/api/demo":
             import agent
             self._send(200, agent.demo_state())
-        elif self.path == "/api/state":
+        elif route == "/api/state":
             self._send(200, _live_state())
-        elif self.path == "/api/reflection":
+        elif route == "/api/reflection":
             import agent
-            self._send(200, agent.reflect())
-        elif self.path == "/api/patrol/status":
+            self._send(200, agent.reflect(save=False))
+        elif route == "/api/patrol/status":
             try:
                 import agent
                 progress = agent.get_progress()
@@ -146,20 +211,26 @@ class Handler(BaseHTTPRequestHandler):
                              "sources_done": progress.get("sources_done", 0),
                              "sources_total": progress.get("sources_total", 0),
                              "events": progress.get("events", [])})
-        elif self.path == "/api/calendar.ics":
+        elif route == "/api/calendar.ics":
             import agent
-            self.send_response(200)
             body = agent.build_ics().encode()
-            self.send_header("Content-Type", "text/calendar; charset=utf-8")
-            self.send_header("Content-Disposition",
-                             'attachment; filename="shepherd-deadlines.ics"')
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        elif self.path == "/api/profile":
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type",
+                                 "text/calendar; charset=utf-8")
+                self.send_header(
+                    "Content-Disposition",
+                    'attachment; filename="shepherd-deadlines.ics"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if not getattr(self, "_head_only", False):
+                    self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        elif route == "/api/profile":
             import agent
             self._send(200, agent.load_profile())
-        elif self.path == "/healthz":
+        elif route == "/healthz":
             # Alive either way; the body says whether patrol data is
             # fresh, so a watchdog/monitor never mistakes stale for ok.
             fresh = _live_state()["freshness"]
@@ -174,11 +245,13 @@ class Handler(BaseHTTPRequestHandler):
         ).hexdigest()[:16]
 
     def _ask(self):
-        length = int(self.headers.get("Content-Length") or 0)
+        length = _parse_content_length(self.headers)
         if length <= 0 or length > 4096:
             return self._send(413, {"error": "body too large"})
         try:
             entry = json.loads(self.rfile.read(length))
+            if not isinstance(entry, dict):
+                raise ValueError("object expected")
             question = str(entry.get("question") or "").strip()
         except Exception:
             return self._send(400, {"error": "invalid json"})
@@ -201,19 +274,17 @@ class Handler(BaseHTTPRequestHandler):
             if len(_ask_day) >= ASK_GLOBAL_PER_DAY:
                 return self._send(429, {"error": "ask daily limit",
                                         "retry_in_s": 3600})
+            _prune_client_map(_ask_last, now, ASK_COOLDOWN_S)
             _ask_last[client] = now
             _ask_window.append(now)
             _ask_day.append(now)
         import agent
         if entry.get("demo"):
             state = agent.demo_state()
-        elif STATE.exists():
-            try:
-                state = json.loads(STATE.read_text(encoding="utf-8"))
-            except Exception:
-                state = {}
         else:
-            state = {}
+            # Live state: Ask sees today's countdowns and the watched
+            # fallback even when the patrol file predates them.
+            state = _live_state()
         # Model first inside ask_shepherd; local rules if the brain is down.
         # The question is untrusted input — the prompt says so explicitly.
         result = agent.ask_shepherd(question, state)
@@ -235,6 +306,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(429, {"error": "voice daily limit",
                                  "retry_in_s": 3600})
                 return False
+            _prune_client_map(_voice_last, now, VOICE_COOLDOWN_S)
             _voice_last[client] = now
             _voice_day.append(now)
         return True
@@ -261,12 +333,13 @@ class Handler(BaseHTTPRequestHandler):
         if not agent.DEEPGRAM_GATEWAY:
             return self._send(503, {"error": "voice_not_configured",
                                     "voice": agent.deepgram_status()})
-        length = int(self.headers.get("Content-Length") or 0)
+        length = _parse_content_length(self.headers)
         if length <= 0 or length > VOICE_MAX_AUDIO:
             return self._send(413, {"error": "audio too large (2 MB max)"})
-        audio = self.rfile.read(length)
+        # Rate-limit before buffering the upload, not after.
         if not self._voice_gate():
             return
+        audio = self.rfile.read(length)
         ctype = (self.headers.get("Content-Type") or "audio/webm")
         ctype = ctype.split(";")[0].strip() or "audio/webm"
         try:
@@ -284,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, result)
 
     def _read_json(self, limit=8192):
-        length = int(self.headers.get("Content-Length") or 0)
+        length = _parse_content_length(self.headers)
         if length <= 0:
             return {}
         if length > limit:
@@ -296,16 +369,27 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def do_POST(self):
+        try:
+            self._post()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:  # labelled JSON, never a bare drop
+            print(f"POST {self.path} failed: {e}", flush=True)
+            self._send(500, {"error": "dashboard error",
+                             "detail": str(e)[:200]})
+
+    def _post(self):
         global _last_trigger, _running
-        if self.path == "/api/feedback":
+        route = self.path.split("?")[0]
+        if route == "/api/feedback":
             return self._feedback()
-        if self.path == "/api/ask":
+        if route == "/api/ask":
             return self._ask()
-        if self.path == "/api/voice/brief":
+        if route == "/api/voice/brief":
             return self._voice_brief()
-        if self.path == "/api/voice/ask":
+        if route == "/api/voice/ask":
             return self._voice_ask()
-        if self.path == "/api/profile":
+        if route == "/api/profile":
             if not _profile_authorized(self.headers):
                 return self._send(401, {"error": "profile token required"})
             entry = self._read_json()
@@ -313,17 +397,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "invalid json"})
             import agent
             return self._send(200, {"profile": agent.save_profile(entry)})
-        if self.path != "/api/patrol":
+        if route != "/api/patrol":
             return self._send(404, {"error": "not found"})
-        # Optional owner profile rides along and personalizes scoring.
-        entry = self._read_json()
-        if entry and isinstance(entry.get("profile"), dict) \
-                and _profile_authorized(self.headers):
-            import agent
-            agent.save_profile(entry["profile"])
         token = os.environ.get("PATROL_TOKEN", "")
         if token and self.headers.get("X-Patrol-Token") != token:
             return self._send(401, {"error": "unauthorized"})
+        # Optional owner profile rides along and personalizes scoring.
+        # Parsed now, saved only once the trigger is accepted, so a
+        # rejected (unauthorized / running / cooldown) request cannot
+        # write the profile on its way out.
+        entry = self._read_json()
         with _lock:
             now = time.time()
             if _running:
@@ -333,11 +416,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(429, {"error": "cooldown", "retry_in_s": round(wait)})
             _last_trigger = now
             _running = True
+        if entry and isinstance(entry.get("profile"), dict) \
+                and _profile_authorized(self.headers):
+            import agent
+            agent.save_profile(entry["profile"])
         threading.Thread(target=_run_patrol, daemon=True).start()
         self._send(202, {"status": "patrol started", "opens_issue": False})
 
     def _feedback(self):
-        length = int(self.headers.get("Content-Length") or 0)
+        length = _parse_content_length(self.headers)
         if length <= 0 or length > 8192:
             return self._send(413, {"error": "body too large"})
         try:
@@ -359,7 +446,13 @@ class Handler(BaseHTTPRequestHandler):
             if len(recent) >= 20:
                 return self._send(429, {"error": "feedback rate limit",
                                         "retry_in_s": 60})
+            if len(_feedback_last) > 4096:
+                for key in [k for k, v in _feedback_last.items()
+                            if not v or now - max(v) >= 60]:
+                    _feedback_last.pop(key, None)
             _feedback_last[client] = recent + [now]
+            if len(_voted) > 20000:
+                _voted.clear()  # bound memory; reflection keeps the record
             if (client, fp) in _voted:
                 return self._send(409, {"error": "already voted on this find"})
             _voted.add((client, fp))
@@ -381,9 +474,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"status": "recorded", "reflection": reflection})
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def serve(port=8080):
     print(f"Night Patrol dashboard http://0.0.0.0:{port}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    _Server(("0.0.0.0", port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
 <meta name="description" content="Shepherd Night Patrol — a personal agent on a Fly Sprite that patrols free AI resources while you sleep.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Shepherd Night Patrol — Free AI resources, guarded while you sleep">
-<meta property="og:description" content="A personal agent living on a Fly Sprite: patrols 72 official sources nightly, verifies free AI quotas against official terms, remembers with Pinecone, and briefs you by morning. No keys in the Sprite.">
+<meta property="og:description" content="A personal agent living on a Fly Sprite: patrols 72 sources nightly (official-first), verifies free AI quotas against official terms, remembers finds in Pinecone vector memory (local hashed embeddings), and briefs you by morning. No keys in the Sprite.">
 <meta property="og:image" content="https://raw.githubusercontent.com/DoubleBeef-Mc/shepherd-night-patrol/main/docs/dashboard-demo.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Shepherd Night Patrol — on a Fly Sprite">
@@ -202,6 +202,30 @@ button:disabled{opacity:.55;cursor:wait}
   background:linear-gradient(90deg,var(--cyan-deep),var(--cyan),var(--gold))}
 .empty{color:var(--muted);padding:14px 0;font-size:15px}
 
+/* recent finds + watched fallback (quiet-night richness) */
+.fallback-head{margin:18px 0 4px;font-size:13px;letter-spacing:2px;
+  text-transform:uppercase;color:var(--gold)}
+.fallback-note{color:var(--muted);font-size:13.5px;margin-bottom:6px}
+.recent-row{display:grid;grid-template-columns:52px minmax(0,1fr);gap:12px;
+  padding:11px 0;border-bottom:1px dashed var(--line-soft)}
+.recent-row:last-child{border-bottom:0}
+.recent-row .score-badge b{font-size:18px}
+.recent-row a{color:var(--text);text-decoration:none;font-weight:600;font-size:15px}
+.recent-row a:hover{color:var(--cyan)}
+.recent-meta{color:var(--faint);font-size:12.5px;margin-top:3px;
+  font-family:var(--mono)}
+.watched-row{display:flex;justify-content:space-between;gap:12px;
+  align-items:baseline;padding:10px 0;border-bottom:1px dashed var(--line-soft)}
+.watched-row:last-child{border-bottom:0}
+.watched-row a{color:var(--text);text-decoration:none;font-size:15px}
+.watched-row a:hover{color:var(--cyan)}
+.empty-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.empty-actions a,.empty-actions button{display:inline-flex;align-items:center;
+  border:1px solid rgba(45,212,238,.45);color:var(--cyan);
+  background:rgba(14,116,144,.16);border-radius:999px;padding:7px 14px;
+  font-size:13px;font-weight:600;text-decoration:none;min-height:38px;
+  box-shadow:none}
+.empty-actions button:hover{transform:none;box-shadow:0 0 14px rgba(45,212,238,.25)}
 /* crew wall */
 .crew{display:grid;grid-template-columns:1fr 1fr;gap:13px}
 @media(max-width:560px){.crew{grid-template-columns:1fr}}
@@ -451,6 +475,45 @@ body.sweater .sweater-banner{display:block}
   .route path,.dot.red,.status i,.lantern{animation:none}
   .member,.log-progress i{transition:none}
   html{scroll-behavior:auto} button{transition:none}}
+/* ---- phones: toolbar / KPIs / ask row must never overflow ---- */
+@media(max-width:640px){
+  body{padding:0 12px 28px}
+  .topbar{gap:10px;padding:14px 0 12px}
+  .brand h1{white-space:normal;font-size:22px}
+  .brand .sub{letter-spacing:1.6px}
+  .top-actions{margin-left:0;width:100%}
+  .top-actions .status{flex:1 1 auto;justify-content:center}
+  .top-actions button{flex:1 1 auto;padding:10px 12px;font-size:14px}
+  .hero{padding:20px 0 4px}
+  .hero-copy h2{font-size:clamp(32px,10vw,44px)}
+  .kpis{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:20px}
+  .kpi{padding:12px 10px 10px;min-width:0}
+  .kpi b{font-size:clamp(22px,7vw,30px)}
+  .kpi span{font-size:11.5px}
+  .kpi small{font-size:10.5px}
+  .fresh-strip span{max-width:100%;overflow-wrap:anywhere}
+  .scene{min-height:340px}
+  .scene-head{padding:12px 14px}
+  .legend{left:12px;right:12px;bottom:12px;border-radius:16px;gap:8px 12px}
+  .map-tip{left:12px;bottom:64px;max-width:calc(100% - 24px)}
+  .panel{padding:16px}
+  .toolbar input{flex:1 1 100%;min-width:0}
+  .toolbar select{flex:1 1 calc(50% - 5px);min-width:0}
+  .toolbar .toggle{flex:1 1 100%}
+  .cand{grid-template-columns:52px minmax(0,1fr);gap:10px}
+  .score-badge b{font-size:19px}
+  .recent-row{grid-template-columns:46px minmax(0,1fr);gap:10px}
+  .ask-form input{flex:1 1 100%;min-width:0}
+  .ask-form button{flex:1 1 calc(50% - 5px);padding:10px 10px;font-size:14px}
+  .dl .row,.mini-row,.watched-row,.saved-row{flex-wrap:wrap}
+  .health-grid{grid-template-columns:minmax(0,1fr)}
+  .trend{gap:4px}
+  .trend small{font-size:9px}
+  .tour-box{left:12px;right:12px;transform:none;width:auto;bottom:16px}
+  .tour-box .tour-actions{flex-wrap:wrap}
+  .bounty-row{gap:10px}
+  footer{gap:10px}
+}
 </style>
 </head>
 <body>
@@ -506,7 +569,7 @@ body.sweater .sweater-banner{display:block}
         <span><b>No keys in the Sprite.</b> GitHub and the model brain connect through Fly connectors; credentials never enter this machine.</span></li>
     </ul>
     <div class="kpis" aria-label="Tonight's battle report">
-      <div class="kpi gold"><b id="n-top">–</b><span>New finds, 20+ pts</span><small>worth your morning</small></div>
+      <div class="kpi gold"><b id="n-top">–</b><span>New finds, 20+ pts</span><small id="n-top-note">worth your morning</small></div>
       <div class="kpi red"><b id="n-exp">–</b><span>Expiring in 7 days</span><small>claim before they're gone</small></div>
       <div class="kpi cyan"><b id="n-src">–</b><span>Sources up</span><small>patrolled tonight</small></div>
     </div>
@@ -635,7 +698,7 @@ body.sweater .sweater-banner{display:block}
 
 <div class="grid">
   <div class="col-stack">
-    <section class="panel">
+    <section class="panel" id="finds-panel">
       <h2>Today's New Finds <span class="count" id="finds-count"></span></h2>
       <div class="toolbar">
         <input id="q" type="search" placeholder="Search finds, sources, signals…  ( / )" aria-label="Search finds">
@@ -656,7 +719,7 @@ body.sweater .sweater-banner{display:block}
       </div>
       <div id="cands"><div class="empty">Patrolling…</div></div>
     </section>
-    <section class="panel">
+    <section class="panel" id="near-panel">
       <h2>Near Misses <span class="count" id="near-count"></span></h2>
       <div id="near-misses"><div class="empty">Finds that almost cleared the bar will wait here.</div></div>
     </section>
@@ -666,15 +729,15 @@ body.sweater .sweater-banner{display:block}
         Amounts are aggregator-reported leads — the original issue is the truth.</div>
       <div id="bounties"><div class="empty">The side-patrol has not reported yet.</div></div>
     </section>
-    <section class="panel">
+    <section class="panel" id="watching-panel">
       <h2>Watching <span class="count" id="watching-count"></span></h2>
       <div id="watching"><div class="empty">Watched offers and source health, at a glance.</div></div>
     </section>
-    <section class="panel">
+    <section class="panel" id="saved-panel">
       <h2>Saved Finds <span class="count" id="saved-panel-count"></span></h2>
       <div id="saved-list"><div class="empty">Nothing saved yet — tap Save on a find, or comment save on the brief issue.</div></div>
     </section>
-    <section class="panel">
+    <section class="panel" id="learned-panel">
       <h2>What the Agent Learned <span class="count" id="learn-summary"></span></h2>
       <div id="learned"><div class="empty">Mark finds Useful / Not useful and Gold Sieve recalibrates its scoring.</div></div>
     </section>
@@ -685,7 +748,7 @@ body.sweater .sweater-banner{display:block}
       <h2>Night Crew</h2>
       <div class="crew" id="emps"></div>
     </section>
-    <section class="panel">
+    <section class="panel" id="deadlines-panel">
       <h2>Deadline Watch <span class="count" id="dl-count"></span>
         <a class="cal-link" href="/api/calendar.ics" download>Export .ics</a></h2>
       <div id="dls"></div>
@@ -719,7 +782,7 @@ body.sweater .sweater-banner{display:block}
         <div class="muted" id="profile-note" style="font-size:13px">Saved on this device and sent to the agent; tonight's sieve ranks for you.</div>
       </form>
     </section>
-    <section class="panel">
+    <section class="panel" id="ask-panel">
       <h2>Ask Shepherd</h2>
       <div class="ask-form">
         <input id="ask-q" type="text" maxlength="500"
@@ -793,6 +856,27 @@ let SAVED=store.get("shepherd-saved",{});   // key -> find snapshot
 let VOTES=store.get("shepherd-votes",{});   // key -> useful|not_useful
 let savedOnly=false;
 const keyOf=c=>c.fp||c.url||c.title;
+/* Countdown grammar, same rules as agent.days_left_label. */
+const daysLabel=n=>n==null||isNaN(n)?"date not stated":
+  n<0?"expired":n===0?"today":n===1?"1 day left":n+" days left";
+/* Empty-state next steps: every quiet panel offers a way onward. */
+const emptyActions=(...links)=>`<span class="empty-actions">${links.map(
+  ([label,href])=>href==="#run"
+    ?`<button type="button" data-run-patrol>${label}</button>`
+    :href==="#clear"
+    ?`<button type="button" data-clear-filters>${label}</button>`
+    :`<a href="${href}">${label}</a>`).join("")}</span>`;
+document.addEventListener("click",e=>{
+  if(e.target.closest("[data-run-patrol]")){
+    $("run-btn").scrollIntoView({behavior:reduced?"auto":"smooth",block:"center"});
+    $("run-btn").click();
+  }
+  if(e.target.closest("[data-clear-filters]")){
+    $("q").value="";$("layer").value="";$("minscore").value="14";
+    savedOnly=false;$("saved-only").setAttribute("aria-pressed","false");
+    renderCands();
+  }
+});
 let toastTimer=null;
 function toast(msg){const t=$("toast");t.textContent=msg;t.classList.add("show");
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove("show"),3200)}
@@ -815,13 +899,32 @@ async function load(){
   let s;
   if(STATIC_DEMO){s=window.__DEMO_STATE__}
   else{
-    try{s=await (await fetch(DEMO?"/api/demo":"/api/state")).json()}
-    catch(e){$("status").textContent="Dashboard offline";return}
+    try{
+      const r=await fetch(DEMO?"/api/demo":"/api/state");
+      if(!r.ok)throw new Error("state "+r.status);
+      s=await r.json();
+    }catch(e){
+      $("status").textContent="Dashboard offline";
+      $("cands").innerHTML='<div class="empty">Could not load patrol data. '+
+        'The Sprite may be restarting.'+
+        emptyActions(["Retry","#finds-panel"],["Ask Shepherd","#ask-panel"])+
+        '</div>';
+      document.querySelector("[data-run-patrol]")?.remove();
+      const retry=document.querySelector('#cands a[href="#finds-panel"]');
+      if(retry){retry.textContent="Retry loading";
+        retry.addEventListener("click",ev=>{ev.preventDefault();load()})}
+      return;
+    }
   }
   STATE=s;
   $("demo-banner").style.display=(DEMO||s.demo)?"block":"none";
   const st=s.stats||{};
   countUp($("n-top"),st.top);
+  const recentN=(s.recent_finds||[]).length;
+  const watchedN=(s.watched_offers||[]).length;
+  $("n-top-note").textContent=st.top?"worth your morning":
+    recentN?`quiet night · ${recentN} recent below`:
+    watchedN?`quiet night · ${watchedN} watched below`:"quiet night";
   countUp($("n-exp"),st.expiring_soon);
   $("n-src").textContent=st.sources_ok!=null?`${st.sources_ok}/${st.sources}`:"–";
   if(st.sources)$("map-live").textContent=`${st.sources} sources · nightly`;
@@ -844,15 +947,19 @@ async function load(){
     const [x,y]=route(arr.length>1?i/(arr.length-1):.5);
     put("cyan",x+((i*29)%13)-6,y+((i*23)%15)-7,h.source,
         `Verified source · ${h.layer} layer · up, ${h.ms} ms last patrol`)});
-  (s.candidates||[]).filter(c=>c.total>=20).slice(0,10).forEach((c,i,arr)=>{
+  const goldFinds=(s.candidates||[]).filter(c=>c.total>=20).length
+    ?(s.candidates||[]).filter(c=>c.total>=20)
+    :(s.recent_finds||[]);  /* quiet night: recent finds light the map */
+  goldFinds.slice(0,10).forEach((c,i,arr)=>{
     const [x,y]=route(.15+.75*(arr.length>1?i/(arr.length-1):.5));
     const v=c.verification||{};
     put("gold",x,y-6,v.summary_en||c.title,
         `${c.total} pts · ${c.layer} · ${c.source}`+
+        (c.found_date?` · found ${c.found_date}`:"")+
         (v.confidence?` · confidence ${v.confidence}`:""),c.url)});
   (s.deadlines||[]).filter(d=>d.days_left>=0&&d.days_left<=7).slice(0,8).forEach((d,i)=>{
     put("red",16+i*10,88-(i%3)*4,d.title,
-        `Expiring soon · ${d.days_left} day(s) left · ${d.deadline}`,d.url)});
+        `Expiring soon · ${daysLabel(d.days_left)} · ${d.deadline}`,d.url)});
   $("emps").innerHTML=(s.employees||[]).map(e=>`
     <article class="member" data-crew="${esc(e.id)}"><div class="head">
       <div class="avatar">${CREW_ICONS[e.role]||CREW_ICONS.Brief}</div>
@@ -860,7 +967,7 @@ async function load(){
       <p>${esc(e.job)}</p>
       ${e.workload?`<div class="work">${e.workload.runs} runs · ${e.workload.handled_this_run} handled tonight · ${e.workload.handled_total} total</div>`:""}
       <div>${(e.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>
-    </article>`).join("")||'<div class="empty">Crew standing by.</div>';
+    </article>`).join("")||`<div class="empty">Crew standing by — no patrol data yet.${emptyActions(["Run patrol now","#run"],["Ask Shepherd","#ask-panel"])}</div>`;
   const alertBy={};(s.alerts||[]).forEach(a=>alertBy[a.title]=a.level);
   const dlRows=(s.deadlines||[]).filter(d=>d.days_left>=-1).slice(0,10);
   $("dl-count").textContent=dlRows.length?`${dlRows.filter(d=>d.days_left<=7).length} within 7 days`:"";
@@ -869,9 +976,9 @@ async function load(){
     return `<div class="dl"><div class="row"><span><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>${
       level?`<span class="level ${esc(level)}">${esc(level.toUpperCase())}</span>`:""}${
       d.watch_status?`<span class="watch-status ${esc(d.watch_status)}">${esc(d.watch_status.toUpperCase())}</span>`:""}</span>
-    <span class="days ${d.days_left<=3?"urgent":""}">${d.days_left<0?"expired":d.days_left+"d left"}</span></div>
+    <span class="days ${d.days_left<=3?"urgent":""}">${daysLabel(d.days_left)}</span></div>
     <div class="bar"><i style="width:${Math.max(4,Math.min(100,100-d.days_left*7))}%"></i></div></div>`}
-  ).join("")||'<div class="empty">No deadlines on watch.</div>';
+  ).join("")||`<div class="empty">No deadlines on watch.${emptyActions(["Run patrol now","#run"],["Ask Shepherd","#ask-panel"])}</div>`;
   const brain=s.brain||{},mem=s.memory||{},box=s.box||{},fresh=s.freshness||{};
   const fp=$("fresh-patrol");
   fp.textContent=fresh.label||(s.updated_at?`last patrol ${s.updated_at}`:"no patrol data yet");
@@ -893,8 +1000,21 @@ async function load(){
   const vOk=!!voice.configured&&!STATIC_DEMO;
   $("voice-brief-btn").disabled=!vOk;
   $("voice-ask-btn").disabled=!vOk||!navigator.mediaDevices;
+  const voiceWhy=!voice.configured?
+      "Voice brief not configured on this Sprite — text Ask works as usual":
+    STATIC_DEMO?
+      "Voice needs the live Sprite — this static demo cannot play or record audio":
+    null;
+  $("voice-brief-btn").title=voiceWhy||
+    "Listen to the morning brief (Deepgram connector, verified live)";
+  $("voice-ask-btn").title=voiceWhy||
+    (!navigator.mediaDevices?
+      "Microphone recording is not available in this browser — text Ask works":
+      "Ask by voice (Deepgram connector, verified live)");
   $("voice-note").textContent=voice.configured?
-    "Morning brief can be read aloud, and Ask accepts voice — both through the Deepgram connector, key stays in Fly.":
+    (STATIC_DEMO?
+      "Voice brief is connected on the live Sprite (Deepgram, verified live); this static demo cannot play or record audio — text Ask answers from sample data.":
+      "Morning brief can be read aloud, and Ask accepts voice — both through the Deepgram connector, key stays in Fly."):
     "Voice brief is disabled on this Sprite; text Ask works as usual.";
   if(s.profile_protected)$("profile-note").textContent=
     "Profile writes are token-protected on this Sprite; browsing and voting stay open.";
@@ -916,14 +1036,14 @@ async function load(){
   $("health").innerHTML=(s.health||[]).map(h=>
     `<div class="health-row"><span class="name">${esc(h.source)} <span class="muted">${esc(h.layer)}</span></span>
      <span class="lat ${h.ok?"ok":"down"}">${h.ok?"up":"down "+esc(h.status)} · ${h.ms} ms</span></div>`).join("")
-    ||'<div class="empty">No patrol yet.</div>';
+    ||`<div class="empty">No patrol yet.${emptyActions(["Run patrol now","#run"])}</div>`;
   const hist=(s.history||[]).slice(-14);
   const max=Math.max(1,...hist.map(r=>r.candidates||0));
   $("trend").innerHTML=hist.length?hist.map(r=>
     `<div class="col" title="${esc(r.date)}: ${r.candidates} candidates, ${r.top} scored 20+">
      <b>${r.candidates}</b><div class="bar2" style="height:${Math.max(3,Math.round(78*(r.candidates||0)/max))}px"></div>
      <small>${esc((r.date||"").slice(5))}</small></div>`).join("")
-    :'<div class="empty">History builds up after each patrol.</div>';
+    :`<div class="empty">History builds up after each patrol.${emptyActions(["Run patrol now","#run"],["Deadline Watch","#deadlines-panel"])}</div>`;
 }
 /* ---- patrol theatre: poll stage/events, light crew + map, stream log ---- */
 const STAGE_LABEL={commands:"Checking owner commands",patrol:"Night Owl patrolling",
@@ -987,12 +1107,19 @@ $("run-btn").addEventListener("click",async()=>{
       b.textContent="Patrolling…";
       if(!patrolTimer){pollPatrol();patrolTimer=setInterval(pollPatrol,1200)}
     }else{
-      b.textContent=j.error==="cooldown"?`Cooldown ${j.retry_in_s}s`:"Already running";
+      b.textContent=j.error==="cooldown"?`Cooldown ${j.retry_in_s}s`:
+        r.status===401?"Owner token needed":"Patrol not started";
+      toast(j.error==="cooldown"?
+          `Patrol is cooling down — try again in ${j.retry_in_s}s.`:
+        r.status===401?"This Sprite protects the patrol trigger with an owner token.":
+          "Patrol could not start just now — the dashboard data is unaffected.");
       setTimeout(()=>{b.disabled=false;b.textContent="Run patrol now";
         $("status").textContent="On patrol"},4000);
     }
   }catch(e){b.textContent="Trigger failed";
-    setTimeout(()=>{b.disabled=false;b.textContent="Run patrol now"},3000)}
+    toast("Patrol trigger unreachable — check the Sprite connection.");
+    setTimeout(()=>{b.disabled=false;b.textContent="Run patrol now";
+      $("status").textContent="On patrol"},3000)}
 });
 /* ---- map tooltip ---- */
 function showMapTip(title,detail,url){
@@ -1004,18 +1131,30 @@ function showMapTip(title,detail,url){
   tip.querySelector(".close").addEventListener("click",()=>tip.classList.remove("show"));
 }
 /* ---- ask shepherd ---- */
+let askBusy=false;
 async function askShepherd(q){
-  q=(q||"").trim();if(!q)return;
+  q=(q||"").trim();
+  if(!q){
+    const box=$("ask-answer");
+    box.classList.add("show");
+    box.textContent="Type a question first — or tap a suggestion below. "+
+      "Try \u201cWhat expires soonest?\u201d";
+    $("ask-q").focus();
+    toast("Type a question first.");
+    return;
+  }
+  if(askBusy)return;
+  askBusy=true;
   const box=$("ask-answer"),btn=$("ask-btn");
   box.classList.add("show");box.textContent="Shepherd is checking the patrol data…";
   btn.disabled=true;
   if(STATIC_DEMO){
     const dl=((STATE||{}).deadlines||[]).filter(d=>d.days_left>=0)[0];
     box.innerHTML=esc("Demo Shepherd: tonight's strongest find is Northwind Cloud's $200 credits (no card). "+
-      (dl?`Soonest deadline: ${dl.title} in ${dl.days_left} day(s). `:"")+
+      (dl?`Soonest deadline: ${dl.title} — ${daysLabel(dl.days_left)}. `:"")+
       "On the live Sprite I answer from patrol data and Pinecone memory.")+
       `<span class="meta">answered by demo · memory pinecone (sample)</span>`;
-    btn.disabled=false;return;
+    btn.disabled=false;askBusy=false;return;
   }
   try{
     const r=await fetch("/api/ask",{method:"POST",
@@ -1029,7 +1168,7 @@ async function askShepherd(q){
       box.textContent=`Easy — one question at a time. Try again in ${j.retry_in_s||10}s.`;
     }else box.textContent="Shepherd could not answer that just now.";
   }catch(e){box.textContent="Shepherd is unreachable right now."}
-  btn.disabled=false;
+  btn.disabled=false;askBusy=false;
 }
 $("ask-btn").addEventListener("click",()=>askShepherd($("ask-q").value));
 $("ask-q").addEventListener("keydown",e=>{
@@ -1077,6 +1216,45 @@ function detailHtml(c){
   }
   return `<div class="detail" hidden><b>Details</b><ul>${rows.join("")}</ul>${verify}${dims(c)}</div>`;
 }
+function fallbackHtml(){
+  /* Quiet-night richness, honestly labelled: recent finds carry their
+     found_date (not today), watched offers are known claimable offers
+     from the watchlist — neither is dressed up as a new find. */
+  const s=STATE||{};
+  const todayUrls=new Set((s.candidates||[])
+    .filter(c=>c.total>=20).map(c=>c.url));
+  const recent=(s.recent_finds||[])
+    .filter(r=>r&&r.url&&!todayUrls.has(r.url)).slice(0,6);
+  if(recent.length){
+    const allVerified=recent.every(r=>(r.verification||{}).verified);
+    return `<div class="fallback-head">${allVerified?
+        "Recent verified finds":"Recent finds from earlier patrols"}</div>
+      <div class="fallback-note">From earlier patrols, dated below — not
+        new today. The Shepherd keeps them here so a quiet night still
+        shows its work.</div>`+
+      recent.map(r=>{const v=r.verification||{};return `
+      <article class="recent-row">
+        <div class="score-badge"><b>${esc(r.total??"–")}</b><span>POINTS</span></div>
+        <div><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(String(v.summary_en||r.title||"").slice(0,150))}</a>
+        <div class="recent-meta">found ${esc(r.found_date||"earlier")} · ${esc(r.layer||"")} · ${esc(r.source||"")}${v.verified?" · verified":" · unverified"}</div>
+        </div></article>`}).join("");
+  }
+  const watched=(s.watched_offers&&s.watched_offers.length?s.watched_offers:
+    (s.deadlines||[]).filter(d=>d.days_left>=0&&d.watch_status!=="gone"))
+    .slice(0,6);
+  if(watched.length){
+    return `<div class="fallback-head">Watched offers still claimable</div>
+      <div class="fallback-note">Known offers on the deadline watchlist —
+        not new finds from today's patrol. Check the official page
+        before claiming.</div>`+
+      watched.map(d=>`
+      <div class="watched-row">
+        <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>
+        <span class="days ${d.days_left<=3?"urgent":""}">${daysLabel(d.days_left)} · ${esc(d.deadline||"")}</span>
+      </div>`).join("");
+  }
+  return "";
+}
 function renderCands(){
   const s=STATE||{};const q=($("q").value||"").toLowerCase();
   const layer=$("layer").value,min=+$("minscore").value,sort=$("sort").value;
@@ -1090,8 +1268,11 @@ function renderCands(){
     ((b.signals||{}).engagement_total||0)-((a.signals||{}).engagement_total||0));
   else top=[...top].sort((a,b)=>b.total-a.total);
   top=top.slice(0,12);
-  $("finds-count").textContent=top.length?`${top.length} shown`:"";
-  $("cands").innerHTML=top.length?top.map(c=>{
+  const filtersActive=!!(q||layer||savedOnly||min!==14);
+  const fallback=filtersActive?"":fallbackHtml();
+  $("finds-count").textContent=top.length?`${top.length} shown`:
+    fallback?"0 new · recent & watched below":"0 new";
+  $("cands").innerHTML=(top.length?top.map(c=>{
     const k=keyOf(c),saved=!!SAVED[k],vote=VOTES[k];
     return `
     <article class="cand" data-key="${esc(k)}">
@@ -1111,8 +1292,14 @@ function renderCands(){
       ${detailHtml(c)}
       </div>
     </article>`}).join("")
-    :`<div class="empty">${savedOnly?"No saved finds match — save one above, or turn Saved only off."
-      :"Nothing cleared the bar tonight — and the Shepherd does not pad the brief. Near misses and watched offers are below; the patrol still ran."}</div>`;
+    :`<div class="empty">${filtersActive?
+        `No finds match these filters.${emptyActions(["Clear filters","#clear"])}`
+      :"Nothing new cleared the bar on the last patrol — dedupe found "+
+        "nothing new, and the Shepherd does not pad the brief. "+
+        "The patrol still ran; what it found earlier is below."+
+        emptyActions(["Run patrol now","#run"],["Ask Shepherd","#ask-panel"],
+                     ["Deadline Watch","#deadlines-panel"])}</div>`)
+    +fallback;
 }
 function renderSaved(){
   const ownerSaved=((STATE||{}).saved_finds||[]).filter(
@@ -1126,16 +1313,16 @@ function renderSaved(){
     <div class="saved-row"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String(c.title).slice(0,110))}</a>
     <span class="muted">${c.owner?"via GitHub save":(c.total!=null?esc(c.total)+" pts":"")}</span>
     ${c.owner?"":`<button type="button" data-unsave="${esc(keyOf(c))}">Remove</button>`}</div>`).join("")
-    :'<div class="empty">Nothing saved yet — tap Save on a find and it stays here on this device.</div>';
+    :`<div class="empty">Nothing saved yet — tap Save on a find and it stays here on this device.${emptyActions(["Browse today's finds","#finds-panel"],["Ask Shepherd","#ask-panel"])}</div>`;
 }
 function renderLearned(r){
-  if(!r){$("learned").innerHTML='<div class="empty">Mark finds Useful / Not useful and Gold Sieve recalibrates its scoring.</div>';return}
+  if(!r){$("learned").innerHTML=`<div class="empty">Mark finds Useful / Not useful and Gold Sieve recalibrates its scoring.${emptyActions(["Judge a find","#finds-panel"])}</div>`;return}
   const fb=r.feedback||{};
   $("learn-summary").textContent=(fb.useful+fb.not_useful)?
     `${fb.useful} useful / ${fb.not_useful} not`+(fb.precision!=null?` · precision ${fb.precision}`:""):"";
   $("learned").innerHTML=(r.notes||[]).map(n=>
     `<div class="learn-note">${esc(n).replace(/([+-]\d+(?:\.\d+)?) next patrol/,"<b>$1</b> next patrol")}</div>`).join("")
-    ||'<div class="empty">No lessons yet.</div>';
+    ||`<div class="empty">No lessons yet — verdicts on finds teach the sieve.${emptyActions(["Judge a find","#finds-panel"],["Ask what it learned","#ask-panel"])}</div>`;
 }
 async function sendVote(c,vote){
   if(DEMO){toast("Demo mode: verdict kept on this device only.");return}
@@ -1145,6 +1332,16 @@ async function sendVote(c,vote){
       body:JSON.stringify({vote,fp:keyOf(c),title:c.title,source:c.source,
                            layer:c.layer,total:c.total,profile:PROFILE})});
 
+    const j=await r.json().catch(()=>({}));
+    if(r.ok&&j.reflection){renderLearned(j.reflection);
+      toast(vote==="useful"?"Marked useful — Gold Sieve will favour this source."
+                           :"Marked not useful — Gold Sieve will cool on this source.")}
+    else if(r.status===409)toast("Already counted — one verdict per find.");
+    else toast("Verdict saved on this device; agent will sync next patrol.");
+  }catch(e){toast("Verdict saved on this device; agent will sync next patrol.")}
+}
+/* Voice handlers live at top level: they must be bound on page
+   load, not after the first Useful/Not useful vote. */
 /* ---- Deepgram voice brief (connector gateway, key stays in Fly) ---- */
 $("voice-brief-btn").addEventListener("click",async()=>{
   const btn=$("voice-brief-btn"),audio=$("voice-audio");
@@ -1165,6 +1362,10 @@ let voiceRec=null,voiceChunks=[];
 $("voice-ask-btn").addEventListener("click",async()=>{
   const btn=$("voice-ask-btn");
   if(voiceRec&&voiceRec.state==="recording"){voiceRec.stop();return}
+  if(!navigator.mediaDevices||typeof MediaRecorder==="undefined"){
+    toast("Microphone recording is not available in this browser — text Ask works.");
+    return;
+  }
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:true});
     voiceChunks=[];voiceRec=new MediaRecorder(stream);
@@ -1200,14 +1401,6 @@ $("voice-ask-btn").addEventListener("click",async()=>{
   }catch(e){toast("Microphone permission denied — text Ask still works.")}
 });
 
-    const j=await r.json().catch(()=>({}));
-    if(r.ok&&j.reflection){renderLearned(j.reflection);
-      toast(vote==="useful"?"Marked useful — Gold Sieve will favour this source."
-                           :"Marked not useful — Gold Sieve will cool on this source.")}
-    else if(r.status===409)toast("Already counted — one verdict per find.");
-    else toast("Verdict saved on this device; agent will sync next patrol.");
-  }catch(e){toast("Verdict saved on this device; agent will sync next patrol.")}
-}
 $("cands").addEventListener("click",e=>{
   const btn=e.target.closest("button[data-act]");if(!btn)return;
   const card=btn.closest(".cand"),k=card.dataset.key;
@@ -1245,7 +1438,8 @@ $("saved-only").addEventListener("click",()=>{
 document.addEventListener("keydown",e=>{
   const typing=/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
   if(e.key==="/"&&!typing){e.preventDefault();$("q").focus()}
-  else if(e.key==="Escape"&&typing){$("q").value="";renderCands();$("q").blur()}
+  else if(e.key==="Escape"&&document.activeElement===$("q")){
+    $("q").value="";renderCands();$("q").blur()}
 });
 /* ---- near misses + watching (empty-state richness) ---- */
 function renderNearMisses(){
@@ -1255,7 +1449,7 @@ function renderNearMisses(){
   $("near-misses").innerHTML=near.length?near.map(c=>`
     <div class="mini-row"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String((c.verification||{}).summary_en||c.title).slice(0,95))}</a>
     <span class="pts">${c.total} pts</span></div>`).join("")
-    :'<div class="empty">Nothing in the 14–19 band tonight. The sieve was strict, or the night was quiet.</div>';
+    :`<div class="empty">Nothing in the 14–19 band on the last patrol. The sieve was strict, or the night was quiet.${emptyActions(["Run patrol now","#run"],["Deadline Watch","#deadlines-panel"])}</div>`;
 }
 function renderWatching(){
   const s=STATE||{},sh=s.source_health||{};
@@ -1273,7 +1467,7 @@ function renderWatching(){
     `<div class="mini-row"><span>${esc(h.source)}</span><span class="down">down ${esc(h.status)}</span></div>`));
   $("watching-count").textContent=watched?`${watched} offers on watch`:"";
   $("watching").innerHTML=rows.join("")||
-    '<div class="empty">Watchlist re-checks run with every patrol.</div>';
+    `<div class="empty">Watchlist re-checks run with every patrol.${emptyActions(["Run patrol now","#run"],["Deadline Watch","#deadlines-panel"])}</div>`;
 }
 /* ---- bounties worth a look (side-patrol) ---- */
 function renderBounties(){
@@ -1304,7 +1498,7 @@ function renderBounties(){
         <div class="bounty-meta">${esc(metaBits)}</div>
         ${b.why_for_you?`<div class="bounty-why">${esc(b.why_for_you)}</div>`:""}
       </div></div>`}).join("")
-    :'<div class="empty">Nothing worth a look tonight — the boards were crowded, stale, or trap-shaped. The Shepherd does not pad this list either.</div>';
+    :`<div class="empty">Nothing worth a look on the last patrol — the boards were crowded, stale, or trap-shaped. The Shepherd does not pad this list either.${emptyActions(["Ask about bounties","#ask-panel"],["Run patrol now","#run"])}</div>`;
 }
 /* ---- owner profile ---- */
 const INTERESTS=["credits","tokens","gpu","student","devtools","storage","models"];
@@ -1338,7 +1532,8 @@ async function saveProfile(){
       if(entered){store.set("shepherd-profile-token",entered);return saveProfile()}
       toast("Profile kept on this device only.");return;
     }
-    toast("Profile saved — tonight's sieve ranks for you.");
+    if(r.ok)toast("Profile saved — tonight's sieve ranks for you.");
+    else toast("Profile kept on this device only — the agent did not accept it.");
   }catch(e){toast("Profile saved on this device.")}
 }
 $("pf-region").addEventListener("change",e=>{PROFILE.region=e.target.value;saveProfile()});
@@ -1372,9 +1567,9 @@ $("sweater-btn").addEventListener("click",()=>
 if(PARAMS.has("sweater")||store.get("shepherd-sweater",false))setSweater(true);
 /* ---- judge tour: 60-second guided walk ---- */
 const TOUR=[
-  [".hero","The pitch","Free AI resources, guarded while you sleep. One personal agent lives on a Fly Sprite and patrols 72 official sources every night — free resources first, paid bounties on the side. The strip under the headline shows last patrol, brain, memory and Box status, stale labelled stale."],
+  [".hero","The pitch","Free AI resources, guarded while you sleep. One personal agent lives on a Fly Sprite and patrols 72 sources every night (official-first, curated picks for blind spots) — free resources first, paid bounties on the side. The strip under the headline shows last patrol, brain, memory, Box and voice status, stale labelled stale."],
   [".story","Four-person crew","Night Owl patrols, Gold Sieve pre-screens with six-dimension scoring behind a relevance hard gate, Verifier quotes official-page evidence, Morning Brief opens a GitHub issue. Hype without evidence caps out below the bar."],
-  ["#cands","Verified finds","Verifier does not take the headline's word for it: each find carries an English summary, evidence quoted from the official page, pitfalls up front, and a why-for-you line. Possible repeats are flagged from Pinecone vector memory (local hashed embeddings)."],
+  ["#cands","Verified finds","Verifier does not take the headline's word for it: each find carries an English summary, evidence quoted from the official page, pitfalls up front, and a why-for-you line. Possible repeats are flagged from Pinecone vector memory (local hashed embeddings). On a quiet night this panel shows dated recent verified finds, or watched offers still claimable — never filler dressed as new."],
   ["#run-btn","Watch it work","Run patrol now and the theatre lights up: crew cards, story steps, map dots and a live log as Night Owl sweeps the sources one by one."],
   ["#dls","Deadline Watch + Ask","Watched offers are re-checked every patrol: alive, changed, or gone. And Ask Shepherd answers from patrol data plus Pinecone memory — try \u201cWhat expires soonest?\u201d The brief can be read aloud through the Deepgram connector (verified live), and Ask accepts voice."],
   ["footer","The GitHub loop","The brief lands as a GitHub issue. The owner comments approve, dismiss, or save — and the agent executes. It never auto-publishes; the owner makes the final call. When Box is connected, the same brief is archived there too."],

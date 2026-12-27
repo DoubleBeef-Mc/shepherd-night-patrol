@@ -69,8 +69,8 @@ different names, data and quotas, never mixed.
   (verified on the Sprite); the id is not a secret, and re-creating the
   connector means updating the suffix or overriding `PINECONE_GATEWAY`.
   Gateway base `http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA`
-  with header
-  `X-Pinecone-Api-Version: 2026-10`, namespace `__default__`); Ask Shepherd
+  with header `X-Pinecone-Api-Version: 2026-10`, namespace
+  `__default__`. Ask Shepherd
   retrieves past finds with a dense-vector `score_by` search and new
   finds that repeat an earlier story are flagged. The gateway counts as
   configured only when `PINECONE_GATEWAY` is set explicitly (the Sprite
@@ -128,7 +128,7 @@ glance, then scored finds with signal chips and six-dimension bars, the
 four-person crew wall with workload, deadline alerts/countdown, collapsible
 source health and the history trend. No emoji icons; every mark is inline
 SVG. Responsive to phone width, keyboard focus visible, reduced-motion
-respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full-page PNGs live beside it locally.
+respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full-page PNGs live beside it in `docs/`.
 
 ## Intelligence pipeline
 
@@ -212,8 +212,9 @@ respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full
   labelled sample state for screenshots/video, with no network, model
   call or issue. It never masquerades as a real patrol.
 - **Run patrol now** — manual trigger button (`POST /api/patrol`).
-  Concurrent runs are rejected, a 300s cooldown prevents spam, manual
-  runs never open an issue, and `PATROL_TOKEN` can gate the endpoint.
+  Concurrent runs are rejected, a cooldown prevents spam (300s
+  default, 1800s on the public Sprite), manual runs never open an
+  issue, and `PATROL_TOKEN` can gate the endpoint.
 - **Live patrol theatre** — `GET /api/patrol/status` streams stage,
   on-duty crew member, sources done/total and an event log; the
   dashboard lights the working crew card and story step, lights map
@@ -246,15 +247,28 @@ respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full
 - **Near misses & Watching** — 14–19 pt finds and the watchlist/source
   health summary keep the dashboard honest and full even on a quiet
   night when only one find clears the bar. No padding, ever.
+- **Recent verified finds** — each patrol merges its top candidates
+  into a rolling `recent_finds` list in state (canonical-URL dedupe,
+  cap 12, `found_date` kept from first sighting). On a quiet night
+  with zero new candidates the finds panel shows those dated finds
+  from earlier patrols — labelled as such, never as new today — and
+  the brief/Ask/voice brief do the same. Before any recent find
+  exists (e.g. the first pull of this version), the panel falls back
+  to watched offers still claimable from the deadline watchlist,
+  linking to the official page. Countdowns are recomputed live in
+  `/api/state`, so a yesterday state file never shows a stale
+  "days left". Empty panels always offer a next step (run patrol /
+  Ask / Deadline Watch).
 - **Vector memory (Pinecone, local hashed embeddings)** — see Architecture. Ask Shepherd
   cites remembered finds; possible repeats are chipped on the card.
 - **Fallback brain** — primary → fallback failover chain for every
   model call (Verifier and Ask alike), status shown in the footer.
 - **Freshness strip** — under the headline: last patrol (relative,
   stale labelled stale past 30h), brain status with fallback readiness,
-  memory backend, and Box archive status/link. `/api/state` merges live
-  configuration over the state file so old patrol data never misreports
-  the fallback brain or Box; `/healthz` answers `ok` or
+  memory backend, Box archive status/link, and voice status.
+  `/api/state` merges live configuration and live countdowns over the
+  state file so old patrol data never misreports the fallback brain,
+  Box, voice, or days left; `/healthz` answers `ok` or
   `stale: last patrol …`.
 - **Watchdog** — `watchdog.sh` keeps serve + loop alive: every 30s it
   checks both processes and the `/healthz` answer, relaunching whichever
@@ -268,7 +282,7 @@ respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full
 - **Calendar export** — `GET /api/calendar.ics` downloads watchlist
   deadlines plus saved finds as iCalendar events with day-before alarms.
 - **Judge tour** — `?tour=1` or the Judge tour button walks the
-  dashboard in six steps (~60s, skippable, reduced-motion respected).
+  dashboard in nine steps (~60s, skippable, reduced-motion respected).
 - **Sweater Mode** — one click re-knits the whole dashboard into a
   gloriously tacky Christmas sweater (red/green stripes, dashed gold
   trim, Comic Sans). For the Ugliest Sweater Award. Default off;
@@ -282,10 +296,11 @@ respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full
 
 ```
 agent.py          patrol / pre-screen / evidence verify / brief / owner commands / ask / memory / watch / resident loop (stdlib only, no deps)
-server.py         dashboard server (static page + /api/state + feedback/ask/profile/calendar + patrol progress)
+server.py         dashboard server (static page + /api/state + feedback/ask/voice/profile/calendar + patrol progress)
 web/index.html    dashboard (dark neon cyan & gold, Sweater Mode, judge tour)
 docs/             GitHub Pages static demo (index.html), architecture.svg, screenshots
-run.sh            one-command Sprite start: first patrol + loop + serve
+run.sh            one-command Sprite start: first patrol, then watchdog keeps serve + loop alive
+watchdog.sh       self-healing serve/loop supervisor (30s process + /healthz checks)
 tests/            unit tests (scoring / dedupe / countdown / no-secrets check)
 data/             runtime state.json, dedupe seen.json, briefs, patrol log
 ```
@@ -293,8 +308,9 @@ data/             runtime state.json, dedupe seen.json, briefs, patrol log
 ## Deploying to the Sprite
 
 Prerequisites (done by the owner): Sprite `shepherd-night-patrol` created;
-GitHub and Sybil connectors connected and granted to that Sprite (name prefix
-`shepherd-night-patrol`); the model verified live inside the Sprite.
+six connectors connected and granted to that Sprite (GitHub, Sybil and
+dl.new Custom API brains, Pinecone, Box, Deepgram; name prefix
+`shepherd-night-patrol`); each verified live inside the Sprite.
 
 1. Get this directory into the Sprite. From a local terminal:
    ```
@@ -306,6 +322,8 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    sprite-env connectors find github
    sprite-env connectors find sybil.com
    sprite-env connectors find pinecone
+   sprite-env connectors find box
+   sprite-env connectors find deepgram
    ```
    All should show `"match":"connected"`. Trust the `gateway_base_url` in
    the output; if it differs from the `agent.py` defaults, override with
@@ -376,6 +394,7 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `PORT` | `8080` | dashboard port |
 | `FETCH_RETRIES` / `LLM_RETRIES` | `2` | extra attempts on transient failures |
 | `PATROL_TOKEN` | unset | if set, manual patrol trigger needs the header |
+| `PATROL_COOLDOWN_S` | `300` (public Sprite runs `1800`) | manual patrol trigger cooldown |
 | `OWNER_LOGIN` | `DoubleBeef-Mc` | whose brief-issue comments count as commands |
 | `ASK_COOLDOWN_S` / `ASK_GLOBAL_PER_MIN` | `10` / `20` | Ask Shepherd rate limits |
 | `FALLBACK_GATEWAY` / `FALLBACK_MODEL` | `http://sprite.internal/v1/gateway/custom_api/Dyyudc3OpZx3pQCkU294Cg` / `deepseek/deepseek-v4.1-flash-1214` | dl.new fallback brain connector gateway + model (failover chain, verified live 2026-12-27) |
@@ -408,7 +427,7 @@ the agent only counts down.
 - The agent only opens an issue to report; it never auto-lists or
   auto-publishes anything.
 
-## Verification log (2026-12-26)
+## Verification log (2026-12-26 – 27)
 
 - Unit tests 16/16 pass (scoring, signals, clustering, demo labelling, source coverage).
 - First live round inside the Sprite: patrol finished, brief issue opened
@@ -484,3 +503,25 @@ the agent only counts down.
   restart command no longer needs `DEEPGRAM_GATEWAY`. Six
   connectors total: GitHub, Sybil, dl.new, Pinecone, Box, Deepgram.
   Unit tests 72/72.
+- Freeze round (2026-12-27): quiet-night honesty. Public dashboard
+  measured candidates=0/top=0 with empty finds/near-miss/saved/learned
+  panels, so top candidates now persist as dated `recent_finds`
+  across patrols and the finds panel/brief/Ask/voice show them
+  labelled "earlier patrols, not today"; with no recent finds yet it
+  shows watched offers still claimable instead. Countdown grammar
+  fixed everywhere ("1 day left", "today", never "1 days left") and
+  `/api/state` recomputes countdowns live. Static demo samples are
+  fully English (labelled sample kept, distinct sample URLs, dated
+  sample recent finds). Voice buttons were bound inside the vote
+  handler — unreachable until the first vote — now bound on page
+  load, with disabled reasons in their titles; Ask with an empty
+  question now hints instead of doing nothing. Server hardening:
+  malformed Content-Length / non-object JSON / non-dict state can no
+  longer crash a handler, errors answer labelled JSON, patrol-token
+  and cooldown checks run before any profile write, voice rate limit
+  runs before buffering audio, per-client rate-limit maps are
+  pruned, reflection GET no longer writes. Mobile (≤640px) toolbar,
+  KPI and Ask rows wrap without overflow. Unit tests 79/79; local
+  serve smoke with a candidates=0 state shows the watched fallback
+  and "1 day left"; dashboard JS renders quiet/recent/today states
+  in a DOM harness.

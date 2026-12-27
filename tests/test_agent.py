@@ -414,7 +414,8 @@ def test_ask_local_rules_and_timestamp():
     def boom(messages, max_tokens=700):
         raise RuntimeError("brain down")
     out = agent.ask_shepherd("What expires soonest?", state, llm_fn=boom)
-    assert out["source"] == "local-rules" and "day(s) left" in out["answer"]
+    assert out["source"] == "local-rules" and "day(s)" not in out["answer"]
+    assert "left" in out["answer"] or "today" in out["answer"]
     assert out["data_updated_at"] == state["updated_at"] and out["demo"] is True
     out2 = agent.ask_shepherd("How is source health?", state, llm_fn=boom)
     assert "up" in out2["answer"]
@@ -807,8 +808,8 @@ def test_box_default_gateway_counts_configured():
 
 
 def test_deepgram_default_gateway_counts_configured():
-    # Deepgram TTS verified live on the Sprite 2026-12-27 (voice brief
-    # returned real audio); STT code-ready, awaiting a human recording.
+    # Deepgram verified live on the Sprite 2026-12-27: TTS returned
+    # real audio and STT was human-tested with a real recording.
     # The default gateway must carry the connector connection-id suffix.
     assert agent._DEEPGRAM_DEFAULT_GATEWAY == "http://sprite.internal/v1/gateway/deepgram/F2IYoCdDsgSalDCUJo2DIg"
     assert agent.deepgram_status()["configured"] is True
@@ -951,3 +952,137 @@ def test_live_state_voice_status(monkeypatch):
     monkeypatch.setattr(agent, "DEEPGRAM_GATEWAY",
                         "http://sprite.internal/v1/gateway/deepgram/TESTID")
     assert server._live_state()["voice"]["configured"] is True
+
+
+# ---- freeze round: recent finds, grammar, quiet-night honesty ----
+def _recent_cand(url, total=24.0, verified=True, title="Vendor $200 credits"):
+    return {"title": title, "url": url, "fp": url.rsplit("/", 1)[-1],
+            "total": total, "source": "Vendor Blog", "layer": "Official",
+            "verification": {"summary_en": title, "verified": verified,
+                             "confidence": "high"}}
+
+
+def test_days_left_label_grammar():
+    assert agent.days_left_label(0) == "today"
+    assert agent.days_left_label(1) == "1 day left"
+    assert agent.days_left_label(2) == "2 days left"
+    assert agent.days_left_label(-1) == "expired"
+    alerts = agent.deadline_alerts([
+        {"title": "a", "deadline": "2026-12-28", "url": "u", "days_left": 1},
+        {"title": "b", "deadline": "2026-12-27", "url": "u", "days_left": 0}])
+    messages = {a["title"]: a["message"] for a in alerts}
+    assert "1 day left" in messages["a"] and "1 days" not in messages["a"]
+    assert "today" in messages["b"]
+    speech = agent.brief_speech_text(
+        {"stats": {}, "candidates": [],
+         "deadlines": [{"title": "X", "days_left": 1}]})
+    assert "1 day left" in speech and "1 days" not in speech
+
+
+def test_merge_recent_finds_dedupe_cap_and_dates():
+    prev = agent.merge_recent_finds(
+        [], [_recent_cand("https://v.example/a?utm_source=x")],
+        found_date="2026-12-25")
+    assert prev[0]["found_date"] == "2026-12-25"
+    # Same story next patrol (tracking params differ): one row, and the
+    # original found_date is kept, never silently refreshed.
+    merged = agent.merge_recent_finds(
+        prev, [_recent_cand("https://v.example/a", total=25.0)],
+        found_date="2026-12-27")
+    assert len(merged) == 1
+    assert merged[0]["found_date"] == "2026-12-25"
+    assert merged[0]["total"] == 25.0
+    # Quiet night: previous finds survive untouched.
+    quiet = agent.merge_recent_finds(merged, [], found_date="2026-12-28")
+    assert [r["url"] for r in quiet] == ["https://v.example/a"]
+    # Cap 12, newest first, malformed previous rows dropped.
+    many = [_recent_cand(f"https://v.example/{i}", total=20 + i / 10)
+            for i in range(15)]
+    capped = agent.merge_recent_finds(
+        [{"bogus": True}, "junk", None], many, found_date="2026-12-27")
+    assert len(capped) == 12
+    assert capped[0]["total"] >= capped[-1]["total"]
+
+
+def test_watched_offers_fallback_excludes_expired_and_gone():
+    rows = [
+        {"title": "soon", "url": "https://a.example", "deadline": "2026-12-28",
+         "days_left": 1, "watch_status": "alive"},
+        {"title": "gone", "url": "https://b.example", "deadline": "2026-12-29",
+         "days_left": 2, "watch_status": "gone"},
+        {"title": "past", "url": "https://c.example", "deadline": "2026-12-20",
+         "days_left": -7, "watch_status": "alive"},
+        {"title": "today", "url": "https://d.example", "deadline": "2026-12-27",
+         "days_left": 0, "watch_status": None},
+    ]
+    out = agent.watched_offers(rows)
+    assert [o["title"] for o in out] == ["today", "soon"]
+
+
+def test_brief_and_ask_quiet_night_use_recent_finds():
+    recent = agent.merge_recent_finds(
+        [], [_recent_cand("https://v.example/a")], found_date="2026-12-25")
+    brief = agent.build_brief([], [{"source": "x", "ok": True, "layer": "Official"}],
+                              None, [], recent_finds=recent)
+    assert "Recent verified finds (earlier patrols, not today)" in brief
+    assert "found 2026-12-25" in brief and "No filler" in brief
+    def boom(messages, max_tokens=700):
+        raise RuntimeError("brain down")
+    out = agent.ask_shepherd(
+        "What are tonight's best finds?",
+        {"candidates": [], "recent_finds": recent, "deadlines": []},
+        llm_fn=boom)
+    assert "earlier patrols" in out["answer"]
+    assert "2026-12-25" in out["answer"] and "verified" in out["answer"]
+
+
+def test_demo_state_english_samples_and_recent():
+    import re as _re
+    state = agent.demo_state()
+    blob = _json.dumps(state, ensure_ascii=False)
+    assert not _re.search(r"[\u4e00-\u9fff]", blob)
+    assert state["recent_finds"]
+    assert all(r["found_date"] for r in state["recent_finds"])
+    assert all((r["verification"] or {}).get("verified")
+               for r in state["recent_finds"])
+    urls = [c["url"] for c in state["candidates"]]
+    assert len(urls) == len(set(urls))
+
+
+def test_live_state_injects_watched_and_live_countdowns(tmp_path, monkeypatch):
+    import server
+    state_file = tmp_path / "state.json"
+    # A pre-recent-finds state file with a stale countdown.
+    state_file.write_text(_json.dumps({
+        "updated_at": "2026-12-26T09:00:00+08:00", "stats": {"top": 0},
+        "candidates": [],
+        "deadlines": [{"title": "stale", "days_left": 99}]}))
+    monkeypatch.setattr(server, "STATE", state_file)
+    state = server._live_state()
+    assert state["recent_finds"] == []
+    assert state["watched_offers"], "first pull must not be an empty panel"
+    assert all(o["days_left"] >= 0 for o in state["watched_offers"])
+    live = {d["title"]: d["days_left"] for d in agent.deadlines()}
+    assert {d["title"]: d["days_left"] for d in state["deadlines"]} == live
+    assert all("1 days" not in a["message"] for a in state["alerts"])
+
+
+def test_server_content_length_and_dashboard_guards():
+    import server
+    assert server._parse_content_length({}) == 0
+    assert server._parse_content_length({"Content-Length": "bogus"}) == 0
+    assert server._parse_content_length({"Content-Length": "-5"}) == 0
+    assert server._parse_content_length({"Content-Length": "42"}) == 42
+    html = (Path(agent.__file__).parent / "web" / "index.html").read_text(
+        encoding="utf-8")
+    assert "Recent verified finds" in html
+    assert "Watched offers still claimable" in html
+    assert "Type a question first" in html
+    assert "day(s) left" not in html
+    # Voice handlers bound at top level, after sendVote closes — not
+    # inside it (they were unreachable until the first vote).
+    assert html.index('async function sendVote') < \
+        html.index('$("voice-brief-btn").addEventListener')
+    send_vote_body = html[html.index('async function sendVote'):
+                          html.index('$("voice-brief-btn").addEventListener')]
+    assert "addEventListener" not in send_vote_body
