@@ -17,13 +17,13 @@ Usage:
   python3 agent.py serve          # night-patrol dashboard (default 8080)
   python3 agent.py demo           # labelled demo state, no network/model/issue
 """
-import argparse, gzip, hashlib, json, math, os, random, re, sys, threading, time
+import argparse, gzip, hashlib, json, math, os, random, re, sys, threading, time, zlib
 from urllib.parse import (urljoin, urlparse, parse_qsl, urlencode,
                           urlunparse, quote)
 from email.utils import parsedate_to_datetime
 import urllib.request, urllib.error
 import xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -331,6 +331,163 @@ def get_progress():
         return json.loads(json.dumps(_progress))
 
 
+# ---------------- Hard deadlines: no patrol step may hang forever -------
+# 2026-12-27 incident: a patrol sat at 71/72 sources for 110 minutes.
+# urllib's timeout is only a socket-inactivity timeout, so a slow-drip
+# response (a few bytes every <15s) keeps r.read() alive indefinitely,
+# and a thread pool with no total timeout waits on that worker forever.
+# Every network read below therefore carries a monotonic total budget,
+# every pool a total timeout, and run_once an overall budget; a stuck
+# dashboard run is released by the server (see server._check_stuck).
+def _env_seconds(name, default):
+    """Positive float seconds from the environment, else the default.
+    Read at call time so the Sprite env (and tests) can tune budgets
+    without a code change."""
+    try:
+        value = float(os.environ.get(name, ""))
+    except (TypeError, ValueError):
+        return float(default)
+    return value if value > 0 else float(default)
+
+
+# Active dashboard-run token (the server's generation counter). A run
+# whose token was invalidated (stuck-release) or superseded by a newer
+# generation must not overwrite the newer run's state when its zombie
+# thread finally finishes. CLI/loop runs pass no token and are exempt.
+_run_token_lock = threading.Lock()
+_active_run_token = None
+_invalidated_run_tokens = []
+
+
+def set_active_run_token(token):
+    global _active_run_token
+    if token is None:
+        return
+    with _run_token_lock:
+        if token not in _invalidated_run_tokens:
+            _active_run_token = token
+
+
+def invalidate_run_token(token):
+    """Mark a stuck run's token dead: its thread may still be alive,
+    but it no longer owns state/progress when it eventually returns."""
+    global _active_run_token
+    if token is None:
+        return
+    with _run_token_lock:
+        if token not in _invalidated_run_tokens:
+            _invalidated_run_tokens.append(token)
+            del _invalidated_run_tokens[:-16]  # bounded memory
+        if _active_run_token == token:
+            _active_run_token = None
+
+
+def _run_token_superseded(token):
+    if token is None:
+        return False
+    with _run_token_lock:
+        return (token in _invalidated_run_tokens
+                or (_active_run_token is not None
+                    and _active_run_token != token))
+
+
+def _read_stream(resp, limit, deadline):
+    """Chunked read under a hard monotonic deadline. Raises
+    TimeoutError when the total budget is spent, however politely the
+    peer drips bytes. Truncates at `limit` bytes when limit is set."""
+    chunks, total = [], 0
+    # read1 returns whatever one recv delivered, so the deadline is
+    # re-checked between drips instead of after a full buffer fills.
+    read = getattr(resp, "read1", None) or resp.read
+    while limit is None or total < limit:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("response read exceeded its total budget")
+        want = 65536 if limit is None else min(65536, limit - total)
+        chunk = read(want)
+        if not chunk:
+            break
+        if isinstance(chunk, str):
+            chunk = chunk.encode()
+        chunks.append(chunk)
+        total += len(chunk)
+        if time.monotonic() >= deadline and (limit is None
+                                              or total < limit):
+            # Budget spent mid-body: fail loudly rather than hand back
+            # a silently truncated page the caller would trust. (A body
+            # that exactly filled `limit` is complete enough by design.)
+            raise TimeoutError("response read exceeded its total budget")
+    return b"".join(chunks)
+
+
+def _http_read(req, timeout, limit=None, total_budget=None):
+    """urlopen + bounded read. `timeout` stays the socket-inactivity
+    timeout; `total_budget` (default 3x timeout) is the hard wall for
+    connect + headers + body. Returns (status, body, headers).
+    HTTPError propagates (callers read its code/body as before)."""
+    if total_budget is None:
+        total_budget = timeout * 3
+    deadline = time.monotonic() + total_budget
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("request exceeded its total budget")
+    with urllib.request.urlopen(
+            req, timeout=max(0.1, min(timeout, remaining))) as r:
+        body = _read_stream(r, limit, deadline)
+        return getattr(r, "status", 200), body, r.headers
+
+
+def _deadline_budget(deadline, sock_timeout, total_budget):
+    """Shrink (socket timeout, total budget) to a caller's deadline.
+    Raises TimeoutError when no budget is left at all."""
+    if deadline is None:
+        return sock_timeout, total_budget
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("step exceeded its total budget")
+    return max(0.1, min(sock_timeout, left)), min(total_budget, left)
+
+
+def _gunzip_capped(body, limit=4_000_000):
+    """gzip-decompress with an output cap (zip-bomb guard). A body
+    that is not really gzip is returned unchanged, as before."""
+    try:
+        return zlib.decompressobj(31).decompress(body, limit)
+    except Exception:
+        return body
+
+
+def _pool_map(fn, items, max_workers, timeout_s, fallback, on_done=None):
+    """Parallel map with a hard total timeout. Items still running at
+    the deadline (or raising) degrade to fallback(item); the pool is
+    abandoned with shutdown(wait=False, cancel_futures=True) so one
+    hung worker can never pin the patrol. Zombie workers finish (or
+    drip) in the background — their results are simply never read."""
+    items = list(items)
+    results = [None] * len(items)
+    done_idx = set()
+    ex = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        futures = {ex.submit(fn, item): i for i, item in enumerate(items)}
+        try:
+            for fut in as_completed(futures, timeout=timeout_s):
+                i = futures[fut]
+                try:
+                    results[i] = fut.result()
+                except Exception:
+                    results[i] = fallback(items[i])
+                done_idx.add(i)
+                if on_done is not None:
+                    on_done(items[i], results[i])
+        except TimeoutError:
+            pass  # unfinished items degrade below; never wait them out
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    for i, item in enumerate(items):
+        if i not in done_idx:
+            results[i] = fallback(item)
+    return results
+
+
 # ---------------- Night Owl: patrol fetching ----------------
 def retry_delay(attempt, retry_after=None):
     """Exponential backoff with jitter; honour Retry-After, capped at 30s."""
@@ -353,14 +510,12 @@ def fetch(url, timeout=15, retries=None, sleep=time.sleep):
         retry_after = None
         try:
             req = urllib.request.Request(url, headers=UA)
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                body = r.read(2_000_000)
-                if r.headers.get("Content-Encoding") == "gzip":
-                    try:
-                        body = gzip.decompress(body)
-                    except Exception:
-                        pass
-                status = r.status
+            # Hard total budget per attempt (15s socket -> 45s wall):
+            # a slow-drip source times out instead of hanging the pool.
+            status, body, headers = _http_read(
+                req, timeout, limit=2_000_000, total_budget=timeout * 3)
+            if headers.get("Content-Encoding") == "gzip":
+                body = _gunzip_capped(body)
         except Exception as e:
             status = getattr(e, "code", None) or 0
             body = str(e).encode()
@@ -829,25 +984,37 @@ def select_top(candidates, limit=12, per_vendor=2):
     return top
 
 
-def patrol(seen, adjustments=None, profile=None):
+def patrol(seen, adjustments=None, profile=None, pool_timeout=None):
     """Night Owl patrol + Gold Sieve pre-screen. Returns (candidates, source health).
-    `adjustments` carries the agent's reflected score corrections (see reflect())."""
-    from concurrent.futures import as_completed
+    `adjustments` carries the agent's reflected score corrections (see reflect()).
+    The fetch pool has a hard total timeout (PATROL_POOL_TIMEOUT_S,
+    default 90s): sources still hanging at the deadline are marked
+    down (status 0) and the patrol moves on without them."""
+    if pool_timeout is None:
+        pool_timeout = _env_seconds("PATROL_POOL_TIMEOUT_S", 90)
     progress_reset(total=len(SOURCES))
     progress_event("patrol", f"Night Owl sweeping {len(SOURCES)} sources")
-    fetched = [None] * len(SOURCES)
-    with ThreadPoolExecutor(max_workers=10) as ex:
-        futures = {ex.submit(fetch, s[2]): i for i, s in enumerate(SOURCES)}
-        done = 0
-        for fut in as_completed(futures):
-            i = futures[fut]
-            fetched[i] = fut.result()
-            done += 1
-            name, layer = SOURCES[i][0], SOURCES[i][1]
-            ok = fetched[i][0] == 200
+    started = time.monotonic()
+    done = [0]
+
+    def _checked(source, result):
+        done[0] += 1
+        ok = bool(result) and result[0] == 200
+        progress_event("patrol",
+                       f"{'Checked' if ok else 'Down'}: {source[0]} ({source[1]})",
+                       sources_done=done[0])
+
+    fetched = _pool_map(lambda s: fetch(s[2]), SOURCES, max_workers=10,
+                        timeout_s=pool_timeout, fallback=lambda s: None,
+                        on_done=_checked)
+    for i, source in enumerate(SOURCES):
+        if fetched[i] is None:  # pool deadline hit: down, not hung
+            fetched[i] = (0, b"patrol pool timeout",
+                          round((time.monotonic() - started) * 1000), 0)
+            done[0] += 1
             progress_event("patrol",
-                           f"{'Checked' if ok else 'Down'}: {name} ({layer})",
-                           sources_done=done)
+                           f"Down: {source[0]} ({source[1]}) — pool timeout",
+                           sources_done=done[0])
     progress_event("prescreen", "Gold Sieve scoring what came back")
     candidates, health = [], []
     for (name, layer, url, kind), (status, body, ms, attempts) in zip(SOURCES, fetched):
@@ -988,17 +1155,29 @@ def brain_status():
     return {**BRAIN, "fallback_configured": bool(FALLBACK_GATEWAY)}
 
 
-def _llm_once(gateway, model, messages, max_tokens, retries, sleep, timeout):
+def _llm_once(gateway, model, messages, max_tokens, retries, sleep,
+              timeout, deadline=None):
     payload = json.dumps({"model": model, "messages": messages,
                           "max_tokens": max_tokens}).encode()
     last_error = None
     for attempt in range(retries + 1):
+        # Shrink to whatever is left of the caller's overall budget;
+        # a retry or failover never gets a fresh full timeout.
+        budget = timeout + 60  # hard wall per attempt (drip-proof)
+        sock_timeout = timeout
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("model call exceeded its total budget")
+            budget = min(budget, left)
+            sock_timeout = max(0.1, min(timeout, left))
         req = urllib.request.Request(
             gateway + "/chat/completions", data=payload,
             headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                data = json.loads(r.read())
+            _status, raw, _headers = _http_read(
+                req, sock_timeout, limit=4_000_000, total_budget=budget)
+            data = json.loads(raw)
             content = data["choices"][0]["message"]["content"]
             if content and content.strip():
                 return content
@@ -1009,12 +1188,16 @@ def _llm_once(gateway, model, messages, max_tokens, retries, sleep, timeout):
             if status not in RETRYABLE_STATUS:
                 raise
         if attempt < retries:
+            if deadline is not None \
+                    and deadline - time.monotonic() <= 1:
+                break  # no budget left for another attempt
             log("llm_retry", attempt=attempt + 1, error=str(last_error)[:200])
             sleep(retry_delay(attempt))
     raise last_error
 
 
-def llm(messages, max_tokens=4000, retries=None, sleep=time.sleep, timeout=120):
+def llm(messages, max_tokens=4000, retries=None, sleep=time.sleep,
+        timeout=120, deadline=None):
     """Call the brain through Fly connectors. No credential header — the
     gateway recognizes the Sprite and attaches the stored key.
     Failover chain: primary (Sybil) -> fallback gateway (FALLBACK_GATEWAY,
@@ -1028,7 +1211,7 @@ def llm(messages, max_tokens=4000, retries=None, sleep=time.sleep, timeout=120):
     for name, gateway, model in chain:
         try:
             text = _llm_once(gateway, model, messages, max_tokens,
-                             retries, sleep, timeout)
+                             retries, sleep, timeout, deadline=deadline)
             BRAIN.update(status=name, model=model, last_error=None,
                          updated_at=now_cst().isoformat(timespec="seconds"))
             if name == "fallback":
@@ -1177,16 +1360,23 @@ def _parse_verification_json(text):
     return {str(r.get("fp")): r for r in rows if isinstance(r, dict)}
 
 
-def verify_and_brief(candidates, fetch_fn=None):
+def verify_and_brief(candidates, fetch_fn=None, pool_timeout=None,
+                     llm_timeout=None, llm_deadline=None):
     """Returns (verified_text, top, error). Fetches official-page evidence
     for every 20+ lead first; the model judges from that evidence only.
-    A model outage degrades to extractive, clearly-unverified summaries."""
+    A model outage degrades to extractive, clearly-unverified summaries.
+    The evidence pool has a hard total timeout (EVIDENCE_POOL_TIMEOUT_S,
+    default 90s): a hanging official page degrades to empty evidence
+    (confidence capped low) instead of hanging the patrol."""
     top = select_top(candidates)
     if not top:
         return None, top, None
+    if pool_timeout is None:
+        pool_timeout = _env_seconds("EVIDENCE_POOL_TIMEOUT_S", 90)
     progress_event("verify", f"Verifier fetching official pages for {len(top)} finds")
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        gathered = list(ex.map(lambda c: fetch_evidence(c, fetch_fn=fetch_fn), top))
+    gathered = _pool_map(
+        lambda c: fetch_evidence(c, fetch_fn=fetch_fn), top, max_workers=4,
+        timeout_s=pool_timeout, fallback=lambda c: ([], []))
     for c, (evidence, pages) in zip(top, gathered):
         c["evidence"], c["evidence_pages"] = evidence, pages
         progress_event("verify",
@@ -1204,8 +1394,16 @@ def verify_and_brief(candidates, fetch_fn=None):
         if not c["evidence"]:
             lines.append("  evidence: (none extracted from the official page)")
     try:
+        # Only pass budget kwargs when the caller set them, so plain
+        # llm(messages) callables keep working unchanged.
+        llm_kw = {}
+        if llm_timeout is not None:
+            llm_kw["timeout"] = llm_timeout
+        if llm_deadline is not None:
+            llm_kw["deadline"] = llm_deadline
         text = llm([{"role": "system", "content": VERIFY_PROMPT},
-                    {"role": "user", "content": "Today's candidates:\n" + "\n".join(lines)}])
+                    {"role": "user", "content": "Today's candidates:\n" + "\n".join(lines)}],
+                   **llm_kw)
         judged = _parse_verification_json(text)
     except Exception as e:
         log("verify_failed", error=str(e)[:300])
@@ -1619,21 +1817,24 @@ def build_brief(candidates, health, verified_text, top, reflection=None,
     return "\n".join(parts)
 
 
-def _find_existing_issue(title):
+def _find_existing_issue(title, deadline=None):
     """Idempotency guard: if an issue with this exact title already exists
     (e.g. a POST landed but its response was lost), reuse it, never duplicate."""
     req = urllib.request.Request(
         f"{GITHUB_GATEWAY}/repos/{BRIEF_REPO}/issues?state=all&per_page=30",
         headers={"Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        issues = json.loads(r.read())
+    sock, budget = _deadline_budget(deadline, 60, 120)
+    _status, raw, _headers = _http_read(req, sock, limit=4_000_000,
+                                        total_budget=budget)
+    issues = json.loads(raw)
     for issue in issues if isinstance(issues, list) else []:
         if issue.get("title") == title and "pull_request" not in issue:
             return issue
     return None
 
 
-def open_issue(title, body, retries=2, sleep=time.sleep, labels=None):
+def open_issue(title, body, retries=2, sleep=time.sleep, labels=None,
+               deadline=None):
     """Open an issue through the Fly GitHub connector (no credential header).
     Retries transient failures, re-checking for an existing issue before
     every attempt so a lost response cannot create a duplicate."""
@@ -1642,7 +1843,7 @@ def open_issue(title, body, retries=2, sleep=time.sleep, labels=None):
     last_error = None
     for attempt in range(retries + 1):
         try:
-            existing = _find_existing_issue(title)
+            existing = _find_existing_issue(title, deadline=deadline)
             if existing:
                 return existing
         except Exception:
@@ -1652,26 +1853,31 @@ def open_issue(title, body, retries=2, sleep=time.sleep, labels=None):
             headers={"Content-Type": "application/json",
                      "Accept": "application/vnd.github+json"})
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                return json.loads(r.read())
+            sock, budget = _deadline_budget(deadline, 60, 120)
+            _status, raw, _headers = _http_read(req, sock, limit=4_000_000,
+                                                total_budget=budget)
+            return json.loads(raw)
         except Exception as e:
             last_error = e
             status = getattr(e, "code", None) or 0
             if status not in RETRYABLE_STATUS:
                 raise
-        if attempt < retries:
+        if attempt < retries and (deadline is None
+                                  or deadline - time.monotonic() > 1):
             log("issue_retry", attempt=attempt + 1, error=str(last_error)[:200])
             sleep(retry_delay(attempt))
     raise last_error
 
 
 # ---------------- GitHub two-way loop: owner commands ----------------
-def _github_get(path):
+def _github_get(path, deadline=None):
     req = urllib.request.Request(
         f"{GITHUB_GATEWAY}{path}",
         headers={"Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read())
+    sock, budget = _deadline_budget(deadline, 60, 120)
+    _status, raw, _headers = _http_read(req, sock, limit=4_000_000,
+                                        total_budget=budget)
+    return json.loads(raw)
 
 
 def _load_json_file(path, default):
@@ -1725,7 +1931,7 @@ def parse_owner_commands(comments, candidates, owner=OWNER_LOGIN):
     return actions
 
 
-def open_tracking_issue(candidate):
+def open_tracking_issue(candidate, deadline_ts=None):
     """A saved find becomes a tracked task: checklist + deadline, once."""
     v = candidate.get("verification") or {}
     name = (v.get("summary_en") or candidate.get("title") or "find")[:70]
@@ -1751,10 +1957,11 @@ def open_tracking_issue(candidate):
         "Pitfalls noted by Verifier: "
         + ("; ".join(v.get("pitfalls") or []) or "none recorded"),
     ])
-    return open_issue(title, body, labels=["night-patrol", "tracking"])
+    kw = {"deadline": deadline_ts} if deadline_ts is not None else {}
+    return open_issue(title, body, labels=["night-patrol", "tracking"], **kw)
 
 
-def apply_owner_commands(actions, create_tracking=True):
+def apply_owner_commands(actions, create_tracking=True, deadline=None):
     """Apply parsed owner commands; returns human-readable report lines
     for the next brief. Unmatched targets are reported, never guessed."""
     report = []
@@ -1789,7 +1996,7 @@ def apply_owner_commands(actions, create_tracking=True):
             line = f"`save` applied: {label}"
             if create_tracking:
                 try:
-                    issue = open_tracking_issue(c)
+                    issue = open_tracking_issue(c, deadline_ts=deadline)
                     line += f" — tracking issue: {issue.get('html_url', '')}"
                 except Exception as e:
                     line += f" — tracking issue failed ({str(e)[:120]}), saved locally"
@@ -1802,12 +2009,15 @@ def apply_owner_commands(actions, create_tracking=True):
     return report
 
 
-def fetch_and_apply_owner_commands(candidates, create_tracking=True):
+def fetch_and_apply_owner_commands(candidates, create_tracking=True,
+                                   deadline=None):
     """Read recent brief-issue comments via the GitHub connector and apply
     new owner commands. Any failure (no gateway locally, no comments)
     is a silent skip — the patrol never dies because of the inbox."""
     try:
-        issues = _github_get(f"/repos/{BRIEF_REPO}/issues?state=all&per_page=20")
+        get_kw = {"deadline": deadline} if deadline is not None else {}
+        issues = _github_get(
+            f"/repos/{BRIEF_REPO}/issues?state=all&per_page=20", **get_kw)
         briefs = [i for i in issues if isinstance(issues, list)
                   and "Shepherd Night Patrol Brief" in (i.get("title") or "")
                   and "pull_request" not in i][:3]
@@ -1815,14 +2025,16 @@ def fetch_and_apply_owner_commands(candidates, create_tracking=True):
         comments, new_ids = [], []
         for issue in briefs:
             rows = _github_get(
-                f"/repos/{BRIEF_REPO}/issues/{issue['number']}/comments?per_page=50")
+                f"/repos/{BRIEF_REPO}/issues/{issue['number']}/comments?per_page=50",
+                **get_kw)
             for row in rows if isinstance(rows, list) else []:
                 if row.get("id") not in processed:
                     comments.append(row)
                     new_ids.append(row.get("id"))
         actions = parse_owner_commands(comments, candidates)
-        report = apply_owner_commands(actions, create_tracking=create_tracking) \
-            if actions else []
+        report = apply_owner_commands(
+            actions, create_tracking=create_tracking,
+            deadline=deadline) if actions else []
         DATA.mkdir(exist_ok=True)
         COMMANDS_FILE.write_text(
             json.dumps(sorted(processed | {i for i in new_ids if i is not None})),
@@ -1925,8 +2137,9 @@ def _pinecone_post(path, payload, base=None, timeout=30, version="2026-10"):
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json",
                  "X-Pinecone-Api-Version": version})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read() or b"{}")
+    _status, raw, _headers = _http_read(req, timeout, limit=4_000_000,
+                                        total_budget=timeout * 2)
+    return json.loads(raw or b"{}")
 
 
 def _hash_embed(texts):
@@ -1961,7 +2174,8 @@ def _err_detail(e):
     body = ""
     if isinstance(e, urllib.error.HTTPError):
         try:
-            body = e.read().decode("utf-8", "replace")[:200].strip()
+            # Bounded single read: an error body must not drip-hang us.
+            body = e.read(4096).decode("utf-8", "replace")[:200].strip()
         except Exception:
             body = ""
     return (f"{e} {body}".strip())[:300]
@@ -2089,11 +2303,18 @@ def extract_watch_signals(body):
     return {"amounts": amounts, "dates": dates}
 
 
-def check_watchlist(fetch_fn=None, snapshot=None, save=True):
+def check_watchlist(fetch_fn=None, snapshot=None, save=True,
+                    pool_timeout=None):
     """Re-check every WATCHLIST page against last patrol's snapshot.
     Status per offer: alive / changed / gone / unknown. A single fetch
-    failure never reports gone — only consecutive failures do.
+    failure never reports gone — only consecutive failures do. The
+    probe pool has a hard total timeout (WATCH_POOL_TIMEOUT_S, default
+    60s); a probe still hanging at the deadline degrades to unknown
+    WITHOUT advancing fail_streak (our timeout is not the page's
+    failure, so it must never tip an offer into "gone").
     Returns (changes, snapshot) where changes lists what moved."""
+    if pool_timeout is None:
+        pool_timeout = _env_seconds("WATCH_POOL_TIMEOUT_S", 60)
     fetch_fn = fetch_fn or (lambda u: fetch(u, timeout=10, retries=0))
     if snapshot is None:
         snapshot = _load_json_file(WATCH_SNAPSHOT_FILE, {})
@@ -2106,15 +2327,21 @@ def check_watchlist(fetch_fn=None, snapshot=None, save=True):
         except Exception:
             status, body = 0, b""
         return w, status, body
-    with ThreadPoolExecutor(max_workers=5) as ex:
-        results = list(ex.map(probe, WATCHLIST))
+    # status -1 = pool timeout sentinel (degrade to unknown below).
+    results = _pool_map(probe, WATCHLIST, max_workers=5,
+                        timeout_s=pool_timeout,
+                        fallback=lambda w: (w, -1, b""))
     for w, status, body in results:
         prev = snapshot.get(w["url"]) or {}
         if not isinstance(prev, dict):
             prev = {}
         entry = {"title": w["title"], "url": w["url"],
                  "checked_at": now_cst().isoformat(timespec="seconds")}
-        if status == 200:
+        if status == -1:  # our pool timed out; the page is unjudged
+            entry.update(signals=prev.get("signals"),
+                         fail_streak=int(prev.get("fail_streak") or 0),
+                         status="unknown")
+        elif status == 200:
             signals = extract_watch_signals(body)
             entry.update(signals=signals, fail_streak=0)
             prev_signals = prev.get("signals") \
@@ -2653,18 +2880,54 @@ def ask_shepherd(question, state, llm_fn=None):
 
 
 # ---------------- Main flow ----------------
-def run_once(dry_run=False, no_issue=False):
+def run_once(dry_run=False, no_issue=False, run_token=None,
+             total_timeout=None):
+    """One patrol round under a hard total budget (PATROL_TOTAL_TIMEOUT_S,
+    default 600s). Between steps the remaining budget is checked: once
+    it runs low, non-essential steps (verifier model, watch check,
+    memory, bounties, Box, issue) are skipped with the reason recorded
+    in errors, and the round still writes state and finishes degraded
+    instead of hanging. `run_token` is the server's generation: a run
+    superseded while stuck must not overwrite the newer run's state."""
     DATA.mkdir(exist_ok=True)
-    started=time.time()
+    started = time.time()
+    if total_timeout is None:
+        total_timeout = _env_seconds("PATROL_TOTAL_TIMEOUT_S", 600)
+    deadline = time.monotonic() + total_timeout
     errors = []
+    set_active_run_token(run_token)
+
+    def remaining():
+        return deadline - time.monotonic()
+
+    def superseded():
+        return _run_token_superseded(run_token)
+
+    def skip_step(step, min_remaining):
+        """True (and recorded) when a non-essential step must be
+        skipped: budget too low, or this run was superseded."""
+        if superseded():
+            msg = f"run superseded by a newer patrol; skipped {step}"
+        elif remaining() < min_remaining:
+            msg = (f"patrol time budget exceeded "
+                   f"({total_timeout:.0f}s); skipped {step}")
+        else:
+            return False
+        if msg not in errors:
+            errors.append(msg)
+            log("patrol_step_skipped", step=step, reason=msg)
+        return True
+
     # Reflect first: yesterday's owner verdicts recalibrate today's sieve.
     reflection = reflect()
     # A brief that failed to post last round goes out before new work.
-    if not dry_run and not no_issue:
+    if not dry_run and not no_issue \
+            and not skip_step("pending issue retry", 180):
         pending = load_pending_issue()
         if pending:
             try:
-                issue = open_issue(pending["title"], pending["body"])
+                issue = open_issue(pending["title"], pending["body"],
+                                   deadline=deadline - 180)
                 clear_pending_issue()
                 log("pending_issue_opened", url=issue.get("html_url"))
             except Exception as e:
@@ -2676,17 +2939,22 @@ def run_once(dry_run=False, no_issue=False):
     prev = _load_json_file(STATE_FILE, {})
     if not isinstance(prev, dict):
         prev = {}
-    if not dry_run:
+    if not dry_run and not skip_step("owner commands", 180):
         progress_event("commands", "Morning Brief checking owner commands on GitHub")
         owner_commands = fetch_and_apply_owner_commands(
-            _dict_rows(prev.get("candidates")), create_tracking=not no_issue)
+            _dict_rows(prev.get("candidates")), create_tracking=not no_issue,
+            deadline=deadline - 180)
         if owner_commands:
             reflection = reflect()  # fresh verdicts recalibrate tonight
     seen = load_seen()
     log("patrol_start", sources=len(SOURCES))
     profile = load_profile()
-    candidates, health = patrol(seen, adjustments=reflection["adjustments"],
-                                profile=profile)
+    # Patrol is the core step and always runs, but its pool shrinks
+    # with the remaining budget (keeping a reserve to write state).
+    candidates, health = patrol(
+        seen, adjustments=reflection["adjustments"], profile=profile,
+        pool_timeout=max(1.0, min(
+            _env_seconds("PATROL_POOL_TIMEOUT_S", 90), remaining() - 30)))
     dismissed = load_dismissed()
     if dismissed:
         candidates = [c for c in candidates if c.get("fp") not in dismissed]
@@ -2701,28 +2969,62 @@ def run_once(dry_run=False, no_issue=False):
         verified_text, verified_error = None, None
         # Dry-run still fetches official-page evidence (extractive,
         # labelled unverified) so top quality can be eyeballed offline.
-        if top:
+        # Same hard pool timeout as the real verifier; over budget the
+        # evidence fetch is skipped and finds stay plainly unverified.
+        if top and not skip_step("dry-run evidence fetch", 15):
             progress_event("verify", "Verifier quoting official pages (dry-run)")
-            with ThreadPoolExecutor(max_workers=4) as ex:
-                gathered = list(ex.map(fetch_evidence, top))
+            gathered = _pool_map(
+                fetch_evidence, top, max_workers=4,
+                timeout_s=max(1.0, min(
+                    _env_seconds("EVIDENCE_POOL_TIMEOUT_S", 90),
+                    remaining() - 10)),
+                fallback=lambda c: ([], []))
             for c, (evidence, pages) in zip(top, gathered):
                 c["evidence"], c["evidence_pages"] = evidence, pages
                 c["verification"] = _extractive_verification(c, evidence, pages)
+        elif top:
+            for c in top:
+                c["evidence"], c["evidence_pages"] = [], []
+                c["verification"] = _extractive_verification(c, [], [])
+    elif skip_step("verifier model", 15):
+        # Over budget: no evidence fetch, no model — extractive,
+        # clearly-unverified rows so the brief/state still complete.
+        top = select_top(candidates)
+        verified_text = None
+        verified_error = ("patrol time budget exceeded; "
+                          "verifier model skipped")
+        for c in top:
+            c["evidence"], c["evidence_pages"] = [], []
+            c["verification"] = _extractive_verification(c, [], [])
     else:
-        verified_text, top, verified_error = verify_and_brief(candidates)
+        # Evidence pool and model timeout both shrink to the budget
+        # left (reserve kept for brief + state write).
+        verified_text, top, verified_error = verify_and_brief(
+            candidates,
+            pool_timeout=max(1.0, min(
+                _env_seconds("EVIDENCE_POOL_TIMEOUT_S", 90),
+                remaining() - 60)),
+            llm_timeout=max(5.0, min(120.0, remaining() - 30)),
+            llm_deadline=deadline - 15)
     if verified_error:
         errors.append(f"verifier unavailable: {verified_error}")
     # Change detection: are watched offers still alive, terms unchanged?
-    progress_event("brief", "Morning Brief re-checking watched offers")
     watch_snapshot = {}
-    try:
-        watch_changes, watch_snapshot = check_watchlist(save=not dry_run)
-    except Exception as e:
-        watch_changes = []
-        errors.append(f"watch check failed: {str(e)[:160]}")
+    watch_changes = []
+    if not skip_step("watch check", 20):
+        progress_event("brief", "Morning Brief re-checking watched offers")
+        try:
+            watch_changes, watch_snapshot = check_watchlist(
+                save=not dry_run,
+                pool_timeout=max(1.0, min(
+                    _env_seconds("WATCH_POOL_TIMEOUT_S", 60),
+                    remaining() - 10)))
+        except Exception as e:
+            watch_changes = []
+            errors.append(f"watch check failed: {str(e)[:160]}")
     # Vector memory: flag repeats of earlier finds, then remember tonight.
     memory_info = {"backend": memory_backend(), "remembered": 0}
-    if not dry_run:
+    if not dry_run and not skip_step("vector memory", 20):
         try:
             mark_possible_repeats(top)
             memory_info = memory_upsert(candidates[:20])
@@ -2733,7 +3035,7 @@ def run_once(dry_run=False, no_issue=False):
     bounties, bounty_meta = [], {"enabled": bool(profile.get("bounties")),
                                  "feed": None, "feed_ok": False,
                                  "scanned": 0, "new": 0}
-    if profile.get("bounties"):
+    if profile.get("bounties") and not skip_step("bounty patrol", 30):
         progress_event("prescreen",
                        "Gold Sieve glancing at the bounty boards")
         try:
@@ -2745,7 +3047,8 @@ def run_once(dry_run=False, no_issue=False):
         except Exception as e:
             errors.append(f"bounty patrol failed: {str(e)[:160]}")
             log("bounty_patrol_failed", error=str(e)[:300])
-    save_seen(seen)
+    if not superseded():
+        save_seen(seen)
     date = now_cst().strftime("%Y-%m-%d")
     # Rolling recent finds: tonight's top merges into the list carried
     # across patrols, so the next quiet night still shows dated,
@@ -2760,15 +3063,20 @@ def run_once(dry_run=False, no_issue=False):
                         memory=memory_info, bounties=bounties,
                         bounty_meta=bounty_meta, recent_finds=recent_finds)
     # Box archive (partner connector): sync the brief, then say so in it.
-    # Dry-run stays local; unconfigured Box is a labelled no-op.
-    box = box_status() if dry_run else box_sync_brief(brief, date)
+    # Dry-run stays local; unconfigured Box is a labelled no-op. Over
+    # budget (or superseded) the upload is skipped, never half-claimed.
+    if dry_run or skip_step("Box archive", 20):
+        box = box_status()
+    else:
+        box = box_sync_brief(brief, date)
     if box.get("uploaded"):
         brief += (f"\n\n_Archived in Box: [{box['name']}]({box['url']}) "
                   f"in folder {box['folder']} (via the Box Sprites "
                   "connector; the token never enters the Sprite)._")
     elif box.get("status") == "error":
         errors.append(f"Box archive failed: {box.get('error')}")
-    (DATA / f"brief-{date}.md").write_text(brief, encoding="utf-8")
+    if not superseded():
+        (DATA / f"brief-{date}.md").write_text(brief, encoding="utf-8")
     history_before = load_history()
     state = {
         "updated_at": now_cst().isoformat(timespec="seconds"),
@@ -2815,19 +3123,33 @@ def run_once(dry_run=False, no_issue=False):
     issue_url = None
     if not dry_run and not no_issue:
         title = f"Shepherd Night Patrol Brief {date}"
-        try:
-            issue = open_issue(title, brief)
-            issue_url = issue.get("html_url")
-            clear_pending_issue()
-            log("issue_opened", url=issue_url)
-        except Exception as e:
-            # Never lose a brief: queue it for the next round.
-            save_pending_issue(title, brief, e)
-            errors.append(f"issue queued for retry: {str(e)[:200]}")
-            log("issue_failed_queued", error=str(e)[:300])
+        if skip_step("GitHub issue", 20):
+            # Over budget: queue the brief for the next round instead
+            # of losing it. A superseded run queues nothing — the
+            # newer patrol's brief is the one that counts.
+            if not superseded():
+                save_pending_issue(
+                    title, brief,
+                    "patrol time budget exceeded; issue deferred")
+        else:
+            try:
+                issue = open_issue(title, brief, deadline=deadline - 10)
+                issue_url = issue.get("html_url")
+                clear_pending_issue()
+                log("issue_opened", url=issue_url)
+            except Exception as e:
+                # Never lose a brief: queue it for the next round.
+                save_pending_issue(title, brief, e)
+                errors.append(f"issue queued for retry: {str(e)[:200]}")
+                log("issue_failed_queued", error=str(e)[:300])
     state["issue_url"] = issue_url
     state["pending_issue"] = load_pending_issue() is not None
-    state["duration_s"] = round(time.time()-started,1)
+    state["duration_s"] = round(time.time() - started, 1)
+    if superseded():
+        # Zombie thread of a stuck-released run: the newer patrol owns
+        # state, history and progress. Return in-memory only.
+        log("run_superseded_state_skipped", run_token=run_token)
+        return state
     state["history"] = append_history({
         "date": date, "ts": state["updated_at"], "candidates": len(candidates),
         "top": len(top), "sources_ok": state["stats"]["sources_ok"],
@@ -2906,7 +3228,8 @@ def _box_error(e):
     if isinstance(e, BoxError):
         return e
     try:
-        raw = e.read() or b""
+        # Bounded single read: an error body must not drip-hang us.
+        raw = e.read(8192) or b""
     except Exception:
         raw = b""
     if isinstance(raw, bytes):
@@ -2937,8 +3260,8 @@ def _box_request(method, path, body=None, ctype="application/json",
             BOX_GATEWAY.rstrip("/") + path, data=body, method=method,
             headers={"Content-Type": ctype})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
+            _status, raw, _headers = _http_read(
+                req, timeout, limit=4_000_000, total_budget=timeout * 2)
             return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
             err = _box_error(e)
@@ -3108,8 +3431,9 @@ def _deepgram_request(path, body, ctype, timeout=60):
     req = urllib.request.Request(
         DEEPGRAM_GATEWAY.rstrip("/") + path, data=body, method="POST",
         headers={"Content-Type": ctype})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read(), r.headers.get_content_type()
+    _status, raw, headers = _http_read(req, timeout, limit=16_000_000,
+                                       total_budget=timeout * 2)
+    return raw, headers.get_content_type()
 
 
 def deepgram_speak(text):

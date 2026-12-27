@@ -4,7 +4,11 @@
 POST /api/patrol triggers one patrol round in a background thread.
 Safety: concurrent runs are rejected, a cooldown prevents spam, and the
 manual run never opens a GitHub issue. Set PATROL_TOKEN to require an
-X-Patrol-Token header on the trigger endpoint.
+X-Patrol-Token header on the trigger endpoint. A run stuck past
+PATROL_STUCK_S (default 720s) is released automatically by the status
+and trigger endpoints (2026-12-27: one patrol hung 110 minutes and
+locked the trigger until restart); the zombie thread's generation
+token is invalidated so it cannot clear or overwrite the next run.
 POST /api/feedback records one Useful / Not useful verdict per find;
 fields are validated and clipped in agent.record_feedback, and repeat
 votes from the same client for the same find are rejected.
@@ -29,6 +33,8 @@ COOLDOWN_S = int(os.environ.get("PATROL_COOLDOWN_S", "300"))
 _lock = threading.Lock()
 _last_trigger = 0.0
 _running = False
+_running_since = None  # epoch seconds when the current run started
+_generation = 0        # increments per run; doubles as the run token
 _last_error = None
 _last_finished = None
 _voted = set()  # (client hash, fingerprint) — one verdict per client per find
@@ -126,24 +132,83 @@ def _live_state():
     return state
 
 
-def _run_patrol():
-    global _running, _last_error, _last_finished
+def _stuck_after_s():
+    """Seconds after which a running patrol is declared stuck and
+    released (PATROL_STUCK_S, default 720 = run_once's 600s budget
+    plus slack). Read at call time so env/tests can tune it."""
     try:
-        import agent
-        agent.run_once(no_issue=True)
-        _last_error = None
-    except Exception as e:  # keep dashboard alive on patrol failure
-        _last_error = str(e)[:300]
-        print(f"manual patrol failed: {e}", flush=True)
+        value = float(os.environ.get("PATROL_STUCK_S", ""))
+    except (TypeError, ValueError):
+        return 720.0
+    return value if value > 0 else 720.0
+
+
+def _check_stuck(now=None):
+    """Self-heal a hung patrol: if the current run has been running
+    past PATROL_STUCK_S, release _running, record the timeout, finish
+    progress as error, and invalidate the run's token so the zombie
+    thread cannot overwrite state or clear the next run's flags when
+    it eventually returns. Returns True when a run was released."""
+    global _running, _running_since, _last_error, _last_finished
+    now = time.time() if now is None else now
+    with _lock:
+        if not _running or not _running_since:
+            return False
+        stuck_for = now - _running_since
+        if stuck_for <= _stuck_after_s():
+            return False
+        generation = _generation
+        _running = False
+        _running_since = None
+        _last_finished = now
+        _last_error = (f"patrol timed out after {int(stuck_for)}s "
+                       f"(generation {generation}); stuck run released")
+        # Invalidate + progress-finish while still holding _lock, so a
+        # new trigger cannot start (and be finished-over) in between.
         try:
             import agent
+            agent.invalidate_run_token(generation)
             agent.progress_event("brief", f"Patrol hit a snag: {_last_error}")
             agent.progress_finish("error")
         except Exception:
             pass
+        print(f"released stuck patrol generation {generation} "
+              f"after {int(stuck_for)}s", flush=True)
+        return True
+
+
+def _run_patrol(generation=None):
+    global _running, _running_since, _last_error, _last_finished
+    try:
+        import agent
+        agent.run_once(no_issue=True, run_token=generation)
+        with _lock:
+            # Still-current AND still-running: a stuck-released zombie
+            # must not erase the timeout record by finishing late.
+            if generation == _generation and _running:
+                _last_error = None
+    except Exception as e:  # keep dashboard alive on patrol failure
+        print(f"manual patrol failed: {e}", flush=True)
+        with _lock:
+            current = generation == _generation and _running
+            if current:
+                _last_error = str(e)[:300]
+        if current:  # a zombie's failure must not finish the new run
+            try:
+                import agent
+                agent.progress_event(
+                    "brief", f"Patrol hit a snag: {str(e)[:300]}")
+                agent.progress_finish("error")
+            except Exception:
+                pass
     finally:
-        _running = False
-        _last_finished = time.time()
+        with _lock:
+            # Only the current generation owns the flags; a superseded
+            # zombie finishing late must not clear the new patrol.
+            if generation == _generation and _running:
+                _running = False
+                _running_since = None
+                _last_finished = time.time()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -196,15 +261,22 @@ class Handler(BaseHTTPRequestHandler):
             import agent
             self._send(200, agent.reflect(save=False))
         elif route == "/api/patrol/status":
+            _check_stuck()  # a hung run releases itself on status poll
             try:
                 import agent
                 progress = agent.get_progress()
             except Exception:
                 progress = {}
-            self._send(200, {"running": _running,
+            with _lock:
+                running, running_since = _running, _running_since
+                generation, last_error = _generation, _last_error
+                last_finished = _last_finished
+            self._send(200, {"running": running,
+                             "running_since": running_since,
+                             "generation": generation,
                              "cooldown_s": COOLDOWN_S,
-                             "last_error": _last_error,
-                             "last_finished": _last_finished,
+                             "last_error": last_error,
+                             "last_finished": last_finished,
                              "seconds_since_trigger": round(time.time() - _last_trigger) if _last_trigger else None,
                              "stage": progress.get("stage", "idle"),
                              "crew": progress.get("crew"),
@@ -379,7 +451,7 @@ class Handler(BaseHTTPRequestHandler):
                              "detail": str(e)[:200]})
 
     def _post(self):
-        global _last_trigger, _running
+        global _last_trigger, _running, _running_since, _generation
         route = self.path.split("?")[0]
         if route == "/api/feedback":
             return self._feedback()
@@ -407,21 +479,33 @@ class Handler(BaseHTTPRequestHandler):
         # rejected (unauthorized / running / cooldown) request cannot
         # write the profile on its way out.
         entry = self._read_json()
+        # A hung run releases itself here too, and the trigger that
+        # released it is not punished with the spam cooldown.
+        released_stuck = _check_stuck()
         with _lock:
             now = time.time()
             if _running:
                 return self._send(409, {"error": "patrol already running"})
             wait = COOLDOWN_S - (now - _last_trigger)
-            if _last_trigger and wait > 0:
+            if _last_trigger and wait > 0 and not released_stuck:
                 return self._send(429, {"error": "cooldown", "retry_in_s": round(wait)})
             _last_trigger = now
             _running = True
+            _running_since = now
+            _generation += 1
+            generation = _generation
+            # Claim the token now (under _lock) so a stuck-release
+            # before the thread starts still invalidates this run.
+            import agent
+            agent.set_active_run_token(generation)
         if entry and isinstance(entry.get("profile"), dict) \
                 and _profile_authorized(self.headers):
             import agent
             agent.save_profile(entry["profile"])
-        threading.Thread(target=_run_patrol, daemon=True).start()
-        self._send(202, {"status": "patrol started", "opens_issue": False})
+        threading.Thread(target=_run_patrol, args=(generation,),
+                         daemon=True).start()
+        self._send(202, {"status": "patrol started", "opens_issue": False,
+                         "generation": generation})
 
     def _feedback(self):
         length = _parse_content_length(self.headers)

@@ -124,10 +124,14 @@ import io, json as _json, urllib.error
 
 
 class _Resp:
-    def __init__(self, status=200, body=b"ok"):
-        self.status, self._body, self.headers = status, body, {}
+    """Stream-faithful fake response: read(n) consumes, EOF is b"".
+    (The old fake returned the whole body on every read, which no
+    real socket does — chunked deadline reads exposed that.)"""
+    def __init__(self, status=200, body=b"ok", headers=None):
+        self.status, self._buf = status, io.BytesIO(body)
+        self.headers = headers or {}
     def read(self, n=-1):
-        return self._body
+        return self._buf.read(n)
     def __enter__(self):
         return self
     def __exit__(self, *a):
@@ -1233,3 +1237,204 @@ def test_server_content_length_and_dashboard_guards():
     send_vote_body = html[html.index('async function sendVote'):
                           html.index('$("voice-brief-btn").addEventListener')]
     assert "addEventListener" not in send_vote_body
+
+
+# ---- hang-proofing (2026-12-27: patrol stuck 110 min at 71/72) ----
+import gzip as _gzip
+import time as _time
+
+
+class _DripResp:
+    """Slow-drip response: one byte every 50ms, never EOF. urllib's
+    socket timeout never fires on this; only a total budget stops it."""
+    status = 200
+    headers = {}
+
+    def read(self, n=-1):
+        _time.sleep(0.05)
+        return b"x"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_fetch_slow_drip_times_out_on_total_budget(monkeypatch):
+    monkeypatch.setattr(agent.urllib.request, "urlopen",
+                        lambda req, timeout=15: _DripResp())
+    t0 = _time.monotonic()
+    # socket timeout 0.1s -> hard total budget 0.3s, no retries
+    status, body, ms, attempts = agent.fetch(
+        "https://drip.example", timeout=0.1, retries=0,
+        sleep=lambda s: None)
+    elapsed = _time.monotonic() - t0
+    assert status == 0 and attempts == 1
+    assert b"budget" in body
+    assert elapsed < 2.0, f"drip fetch hung for {elapsed:.1f}s"
+
+
+def test_http_read_raises_timeout_on_drip(monkeypatch):
+    monkeypatch.setattr(agent.urllib.request, "urlopen",
+                        lambda req, timeout=15: _DripResp())
+    req = agent.urllib.request.Request("https://drip.example")
+    t0 = _time.monotonic()
+    try:
+        agent._http_read(req, 0.1, limit=1000, total_budget=0.3)
+        raise AssertionError("drip read should have timed out")
+    except TimeoutError:
+        pass
+    assert _time.monotonic() - t0 < 2.0
+
+
+def test_fetch_gzip_bomb_capped(monkeypatch):
+    bomb = _gzip.compress(b"A" * 5_000_000)
+    assert len(bomb) < 100_000  # tiny on the wire, huge inflated
+    monkeypatch.setattr(
+        agent.urllib.request, "urlopen",
+        lambda req, timeout=15: _Resp(
+            200, bomb, headers={"Content-Encoding": "gzip"}))
+    status, body, ms, attempts = agent.fetch(
+        "https://bomb.example", retries=0, sleep=lambda s: None)
+    assert status == 200
+    assert len(body) <= 4_000_000  # decompression cap, not 5M
+
+
+def test_patrol_one_hung_source_others_complete(monkeypatch):
+    monkeypatch.setattr(agent, "SOURCES", [
+        ("Fast A", "Official", "https://a.example", "page"),
+        ("Hung", "Official", "https://hung.example", "page"),
+        ("Fast B", "Official", "https://b.example", "page")])
+
+    def fake_fetch(url):
+        if "hung" in url:
+            _time.sleep(1.5)  # zombie worker; pool must not wait
+            return 200, b"<html></html>", 1500, 1
+        return 200, b"<html></html>", 5, 1
+
+    monkeypatch.setattr(agent, "fetch", fake_fetch)
+    t0 = _time.monotonic()
+    candidates, health = agent.patrol(set(), pool_timeout=0.3)
+    elapsed = _time.monotonic() - t0
+    assert elapsed < 1.2, f"patrol waited on hung source {elapsed:.1f}s"
+    by_name = {h["source"]: h for h in health}
+    assert by_name["Fast A"]["ok"] and by_name["Fast B"]["ok"]
+    assert by_name["Hung"]["ok"] is False
+    assert by_name["Hung"]["status"] == 0  # marked down, not hung
+
+
+def test_verify_evidence_hang_degrades_to_empty(monkeypatch):
+    monkeypatch.setattr(agent, "log", lambda *a, **k: None)
+
+    def boom(messages, max_tokens=4000):
+        raise RuntimeError("gateway down")
+
+    monkeypatch.setattr(agent, "llm", boom)
+
+    def hanging_fetch(url):
+        _time.sleep(1.5)
+        return 200, EVIDENCE_HTML, 1500, 1
+
+    t0 = _time.monotonic()
+    text, top, error = agent.verify_and_brief(
+        [_cand()], fetch_fn=hanging_fetch, pool_timeout=0.3)
+    elapsed = _time.monotonic() - t0
+    assert elapsed < 1.2, f"verify waited on hung evidence {elapsed:.1f}s"
+    assert text is None and "gateway down" in error
+    assert top[0]["evidence"] == []
+    assert top[0]["verification"]["verified"] is False
+    assert top[0]["verification"]["confidence"] == "low"
+
+
+def test_watchlist_hang_degrades_unknown_without_fail_streak(monkeypatch):
+    hung_url = agent.WATCHLIST[0]["url"]
+
+    def fake_fetch(url):
+        if url == hung_url:
+            _time.sleep(1.5)
+            return 200, b"<html>free $200 credits</html>", 1500, 1
+        return 200, b"<html>free $200 credits</html>", 5, 1
+
+    # Previous failure streak 1: our pool timeout must not tip it to
+    # "gone" — unknown, streak preserved.
+    snapshot = {hung_url: {"status": "unknown", "fail_streak": 1,
+                           "signals": {"amounts": [], "dates": []}}}
+    t0 = _time.monotonic()
+    changes, snap = agent.check_watchlist(
+        fetch_fn=fake_fetch, snapshot=snapshot, save=False,
+        pool_timeout=0.3)
+    assert _time.monotonic() - t0 < 1.2
+    assert snap[hung_url]["status"] == "unknown"
+    assert snap[hung_url]["fail_streak"] == 1
+    assert not any(c["url"] == hung_url for c in changes)
+
+
+def test_server_stuck_run_released_and_zombie_cannot_clear_new(monkeypatch):
+    import server
+    monkeypatch.setenv("PATROL_STUCK_S", "10")
+    monkeypatch.setattr(server, "_running", True)
+    monkeypatch.setattr(server, "_running_since", _time.time() - 100)
+    monkeypatch.setattr(server, "_generation", 5)
+    monkeypatch.setattr(server, "_last_error", None)
+    agent.set_active_run_token(5)
+    assert server._check_stuck() is True
+    assert server._running is False
+    assert server._running_since is None
+    assert "timed out" in server._last_error
+    assert agent._run_token_superseded(5) is True
+    assert agent.get_progress()["stage"] == "error"
+    # The zombie finishing late (no new run yet) must not erase the
+    # timeout record.
+    monkeypatch.setattr(agent, "run_once", lambda **k: None)
+    server._run_patrol(5)
+    assert server._running is False
+    assert "timed out" in server._last_error
+    # A fresh patrol (generation 6) starts; the zombie (5) finishing
+    # late must not clear its flags or its error state.
+    monkeypatch.setattr(server, "_running", True)
+    monkeypatch.setattr(server, "_running_since", _time.time())
+    monkeypatch.setattr(server, "_generation", 6)
+    monkeypatch.setattr(server, "_last_error", "keep me")
+    monkeypatch.setattr(agent, "run_once", lambda **k: None)
+    server._run_patrol(5)
+    assert server._running is True
+    assert server._last_error == "keep me"
+    # Not stuck yet: a young run is left alone.
+    assert server._check_stuck() is False
+    assert server._running is True
+
+
+def test_run_once_total_budget_degrades_but_writes_state(tmp_path,
+                                                         monkeypatch):
+    monkeypatch.setattr(agent, "DATA", tmp_path)
+    monkeypatch.setattr(agent, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(agent, "SEEN_FILE", tmp_path / "seen.json")
+    monkeypatch.setattr(agent, "HISTORY_FILE", tmp_path / "history.jsonl")
+    monkeypatch.setattr(agent, "FEEDBACK_FILE", tmp_path / "feedback.jsonl")
+    monkeypatch.setattr(agent, "REFLECTION_FILE", tmp_path / "reflection.json")
+    monkeypatch.setattr(agent, "PENDING_ISSUE_FILE", tmp_path / "pending.json")
+    monkeypatch.setattr(agent, "log", lambda *a, **k: None)
+    cand = _cand()
+    health = [{"source": "S", "layer": "Official", "ok": True,
+               "status": 200, "ms": 5, "attempts": 1}]
+    monkeypatch.setattr(
+        agent, "patrol",
+        lambda seen, adjustments=None, profile=None, pool_timeout=None:
+        ([cand], health))
+
+    def must_not_run(*a, **k):
+        raise AssertionError("non-essential step ran over budget")
+
+    monkeypatch.setattr(agent, "verify_and_brief", must_not_run)
+    monkeypatch.setattr(agent, "check_watchlist", must_not_run)
+    monkeypatch.setattr(agent, "patrol_bounties", must_not_run)
+    monkeypatch.setattr(agent, "box_sync_brief", must_not_run)
+    monkeypatch.setattr(agent, "open_issue", must_not_run)
+    # 10ms total budget: everything non-essential is skipped, yet the
+    # round completes degraded and writes state.
+    state = agent.run_once(total_timeout=0.01)
+    assert (tmp_path / "state.json").exists()
+    assert state["stats"]["candidates"] == 1
+    assert any("time budget" in e for e in state["errors"])
+    assert state["candidates"][0]["verification"]["verified"] is False
