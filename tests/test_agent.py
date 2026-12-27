@@ -789,3 +789,11 @@ def test_cli_progress_throttled(capsys):
     assert 5 <= len(lines) <= 12
     assert "(72/72 sources)" in out and "verify" in out
     agent.progress_finish("done")
+
+
+def test_fallback_brain_default_gateway_and_model():
+    # dl.new fallback verified live on the Sprite 2026-12-27; the default
+    # gateway must carry the connector connection-id suffix.
+    assert agent._FALLBACK_DEFAULT_GATEWAY == "http://sprite.internal/v1/gateway/custom_api/Dyyudc3OpZx3pQCkU294Cg"
+    assert agent.FALLBACK_MODEL == "deepseek/deepseek-v4.1-flash-1214"
+    assert agent.brain_status()["fallback_configured"] is True

@@ -55,10 +55,20 @@ SYBIL_GATEWAY = os.environ.get(
     "SYBIL_GATEWAY",
     "http://sprite.internal/v1/gateway/custom_api/4rJRYglEZnKl-g6WxYa28g")
 MODEL = os.environ.get("PATROL_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash-1214")
-# Fallback brain: a second Custom API connector (e.g. dl.new) so the agent
-# still thinks after the primary free preview ends. Empty = not configured.
-FALLBACK_GATEWAY = os.environ.get("FALLBACK_GATEWAY", "")
-FALLBACK_MODEL = os.environ.get("FALLBACK_MODEL", "deepseek-ai/DeepSeek-V4.1-Flash")
+# Fallback brain: dl.new Custom API connector (Base URL https://api.dl.new/v1,
+# granted to this Sprite; verified live 2026-12-27: /models and
+# chat/completions answered "fallback ok") so the agent still thinks after
+# the primary Sybil free preview ends. The connection id in the gateway is
+# not a secret (the key stays in Fly); if the connector is ever re-created,
+# update the suffix here or override with FALLBACK_GATEWAY. Like the GitHub
+# and Sybil gateway defaults above, the default counts as configured: it
+# only resolves inside the Sprite, and locally both brains are unreachable
+# and llm() degrades honestly either way.
+_FALLBACK_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/custom_api/Dyyudc3OpZx3pQCkU294Cg"
+FALLBACK_GATEWAY = os.environ.get("FALLBACK_GATEWAY",
+                                  _FALLBACK_DEFAULT_GATEWAY)
+FALLBACK_MODEL = os.environ.get("FALLBACK_MODEL",
+                                "deepseek/deepseek-v4.1-flash-1214")
 # Pinecone vector memory via its Sprites connector (partner connector).
 # The gateway base MUST carry the connection-id suffix (verified on the
 # Sprite 2026-12-26: the bare .../gateway/pinecone 404s with "no pinecone

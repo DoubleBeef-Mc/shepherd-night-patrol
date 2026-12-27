@@ -43,8 +43,13 @@ different names, data and quotas, never mixed.
   Gateway `http://sprite.internal/v1/gateway/github/<connection_id>`
 - **Brain connectors** (Custom API): primary Sybil
   (`deepseek-ai/DeepSeek-V4.1-Flash-1214`) with an automatic failover
-  chain to a fallback gateway (`FALLBACK_GATEWAY`, e.g. dl.new) so an
-  expired free preview never leaves the agent brainless. The brief and
+  chain to the dl.new fallback gateway (Custom API connector, Base URL
+  `https://api.dl.new/v1`, model `deepseek/deepseek-v4.1-flash-1214`;
+  connected, granted to this Sprite and verified live 2026-12-27 —
+  `/models` listed the model and chat/completions answered) so an
+  expired free preview never leaves the agent brainless. The fallback
+  gateway is the `FALLBACK_GATEWAY` default in `agent.py` (connection-id
+  suffix included; re-creating the connector means updating it). The brief and
   dashboard report which brain answered: primary / fallback / degraded.
 - **Pinecone connector** (Hack-mas partner connector, connected):
   vector memory on the Documents API. The index
@@ -244,7 +249,7 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 
 1. Get this directory into the Sprite. From a local terminal:
    ```
-   fly sprites console -o mental-sa shepherd-night-patrol
+   fly sprites console -o mental-sa -s shepherd-night-patrol --no-port-forward
    ```
    Inside, git-clone this repo, or upload the files to `~/night-patrol/`.
 2. Confirm the connectors work (inside the Sprite):
@@ -266,15 +271,30 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    ```
    BRIEF_REPO=DoubleBeef-Mc/cyber-shepherd python3 agent.py run
    ```
-5. Resident + dashboard (set `PINECONE_GATEWAY` explicitly so vector
-   memory uses the Pinecone connector; keep the public patrol cooldown):
+5. Resident + dashboard. The fallback brain (dl.new) is the default in
+   `agent.py`; set `PINECONE_GATEWAY` explicitly so vector memory uses
+   the Pinecone connector, and keep the public patrol cooldown. From a
+   local terminal, restart without an interactive console session
+   (verified 2026-12-27; `setsid` is required — a plain `nohup` child is
+   killed when the `exec` session ends):
    ```
-   PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 bash run.sh
+   fly sprites exec -o mental-sa -s shepherd-night-patrol --no-port-forward -- sh -lc 'cd ~/shepherd-night-patrol && git pull; pkill -f "agent.py serve"; pkill -f "agent.py loop"; sleep 1; PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 setsid nohup python3 agent.py serve --port 8080 > data/serve.log 2>&1 < /dev/null & PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA setsid nohup python3 agent.py loop > data/loop.log 2>&1 < /dev/null & sleep 3; curl -s http://127.0.0.1:8080/healthz; echo'
    ```
    `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
    the dashboard serves on the Sprite's URL, `/healthz` for health,
    `/api/state` for state. Use `sprite-env keep-awake --for 30m` as needed
    for long holds.
+   Console lesson (2026-12-27): once the prompt reads
+   `sprite@shepherd-night-patrol`, you are already inside — never paste
+   the `fly sprites console ...` command again there; a queued paste
+   replays line by line inside the Sprite and each line tries to open a
+   browser, flooding the local desktop with popups. If a console session
+   is stuck replaying, list and kill it from a local terminal
+   (`fly sprites sessions list -o mental-sa -s shepherd-night-patrol`,
+   then `fly sprites sessions kill -o mental-sa -s shepherd-night-patrol <id>`),
+   or kill the interactive shell via exec
+   (`fly sprites exec -o mental-sa -s shepherd-night-patrol --no-port-forward -- pkill -9 -f "bash -i"`);
+   the resident serve/loop processes are unaffected.
 6. Make the dashboard public for judges (Sprite URLs are private by
    default and bounce visitors to Fly login):
    ```
@@ -299,7 +319,7 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `PATROL_TOKEN` | unset | if set, manual patrol trigger needs the header |
 | `OWNER_LOGIN` | `DoubleBeef-Mc` | whose brief-issue comments count as commands |
 | `ASK_COOLDOWN_S` / `ASK_GLOBAL_PER_MIN` | `10` / `20` | Ask Shepherd rate limits |
-| `FALLBACK_GATEWAY` / `FALLBACK_MODEL` | unset | fallback brain connector gateway + model (failover chain) |
+| `FALLBACK_GATEWAY` / `FALLBACK_MODEL` | `http://sprite.internal/v1/gateway/custom_api/Dyyudc3OpZx3pQCkU294Cg` / `deepseek/deepseek-v4.1-flash-1214` | dl.new fallback brain connector gateway + model (failover chain, verified live 2026-12-27) |
 | `PINECONE_GATEWAY` | `http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA` | Pinecone connector gateway base; only counts as configured when set explicitly, otherwise local TF-IDF memory |
 | `PINECONE_INDEX` | `shepherd-night-patrol` | Pinecone index name (1024-dim, cosine, aws us-east-1) |
 | `PINECONE_INDEX_HOST` | unset | optional data-plane base override |
