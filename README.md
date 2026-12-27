@@ -93,15 +93,19 @@ different names, data and quotas, never mixed.
   `BOX_GATEWAY`, or set it empty to disable, in which case the
   dashboard honestly shows "Box archive · not configured" and the
   patrol is unaffected. A Box failure is reported, never fatal.
-- **Deepgram connector** (Hack-mas partner connector, code ready,
-  awaiting owner grant): voice morning brief + voice Ask. Set
-  `DEEPGRAM_GATEWAY` (from `sprite-env connectors find deepgram`)
-  after granting the connector to this Sprite; the dashboard then
-  enables "Listen to brief" (TTS, `POST <gateway>/v1/speak`, Aura-2)
-  and "Ask by voice" (prerecorded STT, `POST <gateway>/v1/listen`,
-  Nova-3, transcript fed into the same Ask Shepherd chain). Gateway
-  shape per Fly's connector catalog (prerecorded + HTTP TTS only, no
-  realtime websocket); not yet verified on this Sprite. Until then
+- **Deepgram connector** (Hack-mas partner connector, TTS verified
+  live 2026-12-27): voice morning brief + voice Ask. "Listen to
+  brief" (TTS, `POST <gateway>/v1/speak`, Aura-2) returned real
+  audio on the Sprite (`POST /api/voice/brief` → 200 `audio/mpeg`,
+  ~115KB) after the owner registered Deepgram ($200 credit, no
+  card), filled the key into the Fly connector and granted it to
+  this Sprite. "Ask by voice" (prerecorded STT,
+  `POST <gateway>/v1/listen`, Nova-3, transcript fed into the same
+  Ask Shepherd chain) is code-ready but not yet separately verified
+  — it needs a human recording to test, and the copy says so. The
+  gateway is the default in `agent.py` (connection-id suffix
+  included, not a secret — the Deepgram key stays in Fly); override
+  with `DEEPGRAM_GATEWAY`, or set it empty to disable, in which case
   the freshness strip honestly shows "voice brief · not configured",
   voice endpoints answer 503, and text Ask is unaffected. Voice
   calls are rate-limited (15s per client, 60/day global) so the
@@ -329,9 +333,9 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    ```
    fly sprites exec -o mental-sa -s shepherd-night-patrol --no-port-forward -- sh -lc 'cd ~/shepherd-night-patrol && git pull; pkill -f "[w]atchdog.sh"; pkill -f "[a]gent.py serve"; pkill -f "[a]gent.py loop"; sleep 1; PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 setsid nohup bash watchdog.sh > data/watchdog.log 2>&1 < /dev/null & sleep 4; curl -s http://127.0.0.1:8080/healthz; echo'
    ```
-   The watchdog relaunches serve/loop if either dies (Box and the
-   fallback brain are defaults in `agent.py`, so no gateway env is
-   needed for them; add optionally
+   The watchdog relaunches serve/loop if either dies (Box, Deepgram
+   and the fallback brain are defaults in `agent.py`, so no gateway
+   env is needed for them; add optionally
    `PROFILE_TOKEN=<owner token>` to the same command once Box is
    granted / profile protection is wanted — both are inherited by the
    children). `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
@@ -385,7 +389,7 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
 | `STALE_AFTER_S` | `108000` (30h) | patrol data older than this is labelled stale |
 | `ASK_GLOBAL_PER_DAY` | `200` | Ask Shepherd global daily cap |
 | `WATCHDOG_CHECK_S` | `30` | watchdog check interval |
-| `DEEPGRAM_GATEWAY` | unset | Deepgram partner connector gateway; unset = voice brief honestly not configured |
+| `DEEPGRAM_GATEWAY` | `http://sprite.internal/v1/gateway/deepgram/F2IYoCdDsgSalDCUJo2DIg` | Deepgram partner connector gateway; TTS verified live 2026-12-27, STT awaiting human test; set empty to disable |
 | `DEEPGRAM_STT_MODEL` / `DEEPGRAM_TTS_MODEL` | `nova-3` / `aura-2-thalia-en` | voice models |
 | `VOICE_COOLDOWN_S` / `VOICE_GLOBAL_PER_DAY` | `15` / `60` | voice rate limits |
 
@@ -464,8 +468,16 @@ the agent only counts down.
   72-source patrol uploaded `brief-2026-12-27.md`
   (https://app.box.com/file/2681866026077); the gateway is now the
   `agent.py` default like the fallback brain. Unit tests 67/67.
-- Deepgram voice round (2026-12-27, code side): `DEEPGRAM_GATEWAY`
-  env with no default, freshness-strip voice status, "Listen to
-  brief" TTS and "Ask by voice" STT into Ask Shepherd, strict voice
-  rate limits, honest 503 degradation until the owner grants the
-  Deepgram connector. Unit tests 71/71.
+- Deepgram voice round (2026-12-27): freshness-strip voice status,
+  "Listen to brief" TTS and "Ask by voice" STT into Ask Shepherd,
+  strict voice rate limits, honest 503 degradation when disabled.
+  Then verified live the same day: owner registered Deepgram ($200
+  credit, no card), key filled into the Fly Deepgram connector and
+  granted to the Sprite; watchdog restart with the gateway,
+  `/api/state` voice configured, `POST /api/voice/brief` returned
+  200 `audio/mpeg` (~115KB real audio) — TTS verified, STT
+  code-ready awaiting a human recording. The gateway is now the
+  `agent.py` default like Box and the fallback brain, so the
+  restart command no longer needs `DEEPGRAM_GATEWAY`. Six
+  connectors total: GitHub, Sybil, dl.new, Pinecone, Box, Deepgram.
+  Unit tests 72/72.

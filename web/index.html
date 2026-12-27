@@ -895,7 +895,7 @@ async function load(){
   $("voice-ask-btn").disabled=!vOk||!navigator.mediaDevices;
   $("voice-note").textContent=voice.configured?
     "Morning brief can be read aloud, and Ask accepts voice — both through the Deepgram connector, key stays in Fly.":
-    "Voice brief not configured on this Sprite yet — Deepgram connector pending; text Ask works as usual.";
+    "Voice brief is disabled on this Sprite; text Ask works as usual.";
   if(s.profile_protected)$("profile-note").textContent=
     "Profile writes are token-protected on this Sprite; browsing and voting stay open.";
   $("agent-status").textContent=
@@ -1376,7 +1376,7 @@ const TOUR=[
   [".story","Four-person crew","Night Owl patrols, Gold Sieve pre-screens with six-dimension scoring behind a relevance hard gate, Verifier quotes official-page evidence, Morning Brief opens a GitHub issue. Hype without evidence caps out below the bar."],
   ["#cands","Verified finds","Verifier does not take the headline's word for it: each find carries an English summary, evidence quoted from the official page, pitfalls up front, and a why-for-you line. Possible repeats are flagged from Pinecone vector memory (local hashed embeddings)."],
   ["#run-btn","Watch it work","Run patrol now and the theatre lights up: crew cards, story steps, map dots and a live log as Night Owl sweeps the sources one by one."],
-  ["#dls","Deadline Watch + Ask","Watched offers are re-checked every patrol: alive, changed, or gone. And Ask Shepherd answers from patrol data plus Pinecone memory — try \u201cWhat expires soonest?\u201d When the Deepgram connector is granted, the brief can be read aloud and Ask accepts voice."],
+  ["#dls","Deadline Watch + Ask","Watched offers are re-checked every patrol: alive, changed, or gone. And Ask Shepherd answers from patrol data plus Pinecone memory — try \u201cWhat expires soonest?\u201d The brief can be read aloud through the Deepgram connector (verified live), and Ask accepts voice."],
   ["footer","The GitHub loop","The brief lands as a GitHub issue. The owner comments approve, dismiss, or save — and the agent executes. It never auto-publishes; the owner makes the final call. When Box is connected, the same brief is archived there too."],
   ["#bounty-panel","Bounties on the side","On the side it scans paid GitHub bounties, scores amount against competition, flags KYC and stake traps, and re-checks the original issue through the GitHub connector. Amounts stay labelled aggregator-reported."],
   ["#fresh-brain","Two brains, no keys","Primary brain with an automatic dl.new fallback if the free preview ends — the strip shows which answered. Every credential lives in a Fly connector; no key ever enters the Sprite."],

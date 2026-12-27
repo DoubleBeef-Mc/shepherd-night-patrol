@@ -13,7 +13,8 @@ rate-limited per client and globally so the public box cannot burn the
 model quota. GET /api/patrol/status carries live stage/events progress.
 POST /api/voice/brief speaks the morning brief and POST /api/voice/ask
 transcribes a short recording into Ask Shepherd, both through the
-Deepgram connector gateway when DEEPGRAM_GATEWAY is set; unconfigured
+Deepgram connector gateway (default in agent.py, TTS verified live
+2026-12-27; STT code-ready awaiting a human recording); disabled
 they answer 503 voice_not_configured, never fake audio or transcripts.
 Voice calls share a stricter rate limit (public quota guard)."""
 import hashlib, json, os, threading, time

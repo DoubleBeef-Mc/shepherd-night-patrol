@@ -106,16 +106,26 @@ _BOX_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/box/TiyJa6-CzjurQXG0Cz
 BOX_GATEWAY = os.environ.get("BOX_GATEWAY", _BOX_DEFAULT_GATEWAY)
 BOX_FOLDER = os.environ.get("BOX_FOLDER", "Shepherd Night Patrol")
 # Deepgram voice brief via its Sprites connector (partner connector).
-# No default gateway: until the owner registers a Deepgram account,
-# grants the Fly Deepgram connector to this Sprite and sets
-# DEEPGRAM_GATEWAY from `sprite-env connectors find deepgram`, the
-# dashboard honestly shows voice as not configured and every voice
-# endpoint degrades with a labelled error instead of pretending.
-# Gateway shape per Fly's connector catalog (checked 2026-12-27):
-# prerecorded STT POST <gateway>/v1/listen, HTTP TTS POST
-# <gateway>/v1/speak, audio responses buffered, no realtime/websocket.
-# Not yet verified on this Sprite. The Deepgram key stays in Fly.
-DEEPGRAM_GATEWAY = os.environ.get("DEEPGRAM_GATEWAY", "")
+# Verified live on the Sprite 2026-12-27: owner registered Deepgram
+# ($200 credit, no card), filled the key into the Fly Deepgram
+# connector and granted it to this Sprite; after a watchdog restart
+# with DEEPGRAM_GATEWAY set, /api/state showed voice configured and
+# POST /api/voice/brief returned 200 audio/mpeg (~115KB of real
+# audio), so TTS is verified. STT (Ask by voice) is code-ready but
+# not yet separately verified — it needs a human recording to test.
+# Gateway shape: prerecorded STT POST <gateway>/v1/listen, HTTP TTS
+# POST <gateway>/v1/speak, audio responses buffered, no realtime.
+# The Deepgram key stays in Fly; the connection id in the gateway
+# is not a secret. If the connector is ever re-created, update the
+# suffix here or override with DEEPGRAM_GATEWAY. Like the Box and
+# fallback defaults, the default counts as configured: it only
+# resolves inside the Sprite, and locally voice calls fail honestly
+# with a labelled error instead of pretending. Set
+# DEEPGRAM_GATEWAY="" to disable (dashboard then honestly shows
+# voice as not configured).
+_DEEPGRAM_DEFAULT_GATEWAY = "http://sprite.internal/v1/gateway/deepgram/F2IYoCdDsgSalDCUJo2DIg"
+DEEPGRAM_GATEWAY = os.environ.get("DEEPGRAM_GATEWAY",
+                                  _DEEPGRAM_DEFAULT_GATEWAY)
 DEEPGRAM_STT_MODEL = os.environ.get("DEEPGRAM_STT_MODEL", "nova-3")
 DEEPGRAM_TTS_MODEL = os.environ.get("DEEPGRAM_TTS_MODEL",
                                     "aura-2-thalia-en")

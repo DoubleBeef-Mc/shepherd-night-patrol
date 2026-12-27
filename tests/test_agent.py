@@ -806,6 +806,14 @@ def test_box_default_gateway_counts_configured():
     assert agent.box_status()["configured"] is True
 
 
+def test_deepgram_default_gateway_counts_configured():
+    # Deepgram TTS verified live on the Sprite 2026-12-27 (voice brief
+    # returned real audio); STT code-ready, awaiting a human recording.
+    # The default gateway must carry the connector connection-id suffix.
+    assert agent._DEEPGRAM_DEFAULT_GATEWAY == "http://sprite.internal/v1/gateway/deepgram/F2IYoCdDsgSalDCUJo2DIg"
+    assert agent.deepgram_status()["configured"] is True
+
+
 def test_box_not_configured_is_honest_noop(monkeypatch):
     monkeypatch.setattr(agent, "BOX_GATEWAY", "")
     result = agent.box_sync_brief("# brief", "2026-12-27")
