@@ -276,9 +276,14 @@ GitHub and Sybil connectors connected and granted to that Sprite (name prefix
    the Pinecone connector, and keep the public patrol cooldown. From a
    local terminal, restart without an interactive console session
    (verified 2026-12-27; `setsid` is required — a plain `nohup` child is
-   killed when the `exec` session ends):
+   killed when the `exec` session ends; the bracket in `[a]gent.py` is
+   also required — plain `pkill -f "agent.py serve"` matches the
+   `exec` shell's own command line, which contains that string, and
+   kills the parent shell before the restart runs, while `[a]gent.py`
+   as a regex still matches the real `python3 agent.py ...` process
+   but not the literal `[a]gent.py` text in the shell's command line):
    ```
-   fly sprites exec -o mental-sa -s shepherd-night-patrol --no-port-forward -- sh -lc 'cd ~/shepherd-night-patrol && git pull; pkill -f "agent.py serve"; pkill -f "agent.py loop"; sleep 1; PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 setsid nohup python3 agent.py serve --port 8080 > data/serve.log 2>&1 < /dev/null & PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA setsid nohup python3 agent.py loop > data/loop.log 2>&1 < /dev/null & sleep 3; curl -s http://127.0.0.1:8080/healthz; echo'
+   fly sprites exec -o mental-sa -s shepherd-night-patrol --no-port-forward -- sh -lc 'cd ~/shepherd-night-patrol && git pull; pkill -f "[a]gent.py serve"; pkill -f "[a]gent.py loop"; sleep 1; PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA PATROL_COOLDOWN_S=1800 setsid nohup python3 agent.py serve --port 8080 > data/serve.log 2>&1 < /dev/null & PINECONE_GATEWAY=http://sprite.internal/v1/gateway/pinecone/AddRHclFqjULvYBW-5jsMA setsid nohup python3 agent.py loop > data/loop.log 2>&1 < /dev/null & sleep 3; curl -s http://127.0.0.1:8080/healthz; echo'
    ```
    `loop` patrols daily at `RUN_HOUR_CST` (default 9am Beijing time);
    the dashboard serves on the Sprite's URL, `/healthz` for health,
