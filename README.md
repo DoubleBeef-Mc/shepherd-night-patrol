@@ -6,7 +6,9 @@
 
 > Shepherd on a Sprite, guarding free AI resources while you sleep.
 
-![Shepherd Night Patrol dashboard (labelled demo data)](docs/dashboard-demo.svg)
+![Shepherd Night Patrol live dashboard on its Sprite](docs/dashboard-live.svg)
+
+_Live dashboard, patrolled 2026-12-27. Static demo below uses labelled demo data._
 
 **Try it:** open the [static demo](https://doublebeef-mc.github.io/shepherd-night-patrol/)
 (labelled demo data, same dashboard) or run `python3 agent.py serve` and
