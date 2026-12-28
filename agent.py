@@ -17,7 +17,7 @@ Usage:
   python3 agent.py serve          # night-patrol dashboard (default 8080)
   python3 agent.py demo           # labelled demo state, no network/model/issue
 """
-import argparse, gzip, hashlib, html as html_lib, json, math, os, random, re, sys, threading, time, zlib
+import argparse, gzip, hashlib, html as html_lib, ipaddress, json, math, os, random, re, socket, sys, threading, time, zlib
 from urllib.parse import (urljoin, urlparse, parse_qsl, urlencode,
                           urlunparse, quote)
 from email.utils import parsedate_to_datetime
@@ -455,19 +455,88 @@ def _read_stream(resp, limit, deadline):
     return b"".join(chunks)
 
 
-def _http_read(req, timeout, limit=None, total_budget=None):
+# ---- SSRF guard for public (attacker-influenceable) fetches ----
+# Candidate/evidence/feed URLs come from HN, V2EX, RSS anchors and X
+# post links, so a crafted lead must never make the Sprite GET its own
+# connector gateways (sprite.internal, connection ids are public) or
+# localhost. Public fetches validate scheme + host + every resolved
+# IP, and re-validate each redirect hop. Connector gateway calls use
+# the default internal path and are unaffected. Residual risk: DNS
+# rebinding between validation and connect (TOCTOU) is not pinned;
+# the check still removes the direct internal-address attack.
+_BLOCKED_HOST_SUFFIXES = (".internal", ".local", ".localhost", ".home",
+                          ".lan", ".intranet", ".corp")
+
+
+def _resolve_host(host):
+    """All IPs a host resolves to (test seam: monkeypatch this)."""
+    infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    return sorted({info[4][0] for info in infos})
+
+
+def validate_public_url(url):
+    """Raise ValueError unless url is http/https to a public host
+    whose every resolved address is a global IP."""
+    parsed = urlparse(str(url or ""))
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"blocked non-http(s) URL scheme: {parsed.scheme!r}")
+    if parsed.username or parsed.password:
+        raise ValueError("blocked URL with embedded credentials")
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        raise ValueError("blocked URL without a host")
+    if host == "localhost" or host == "sprite.internal" \
+            or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise ValueError(f"blocked internal host: {host}")
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    addrs = [str(literal)] if literal is not None else _resolve_host(host)
+    if not addrs:
+        raise ValueError(f"host does not resolve: {host}")
+    for addr in addrs:
+        ip = ipaddress.ip_address(addr)
+        if not ip.is_global:
+            raise ValueError(f"blocked non-public address {addr} for {host}")
+    return url
+
+
+class _PublicRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validate every redirect hop before following it, so a
+    public page cannot bounce the patrol into the internal network."""
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _public_open(req, timeout):
+    """Open a validated public request (test seam: monkeypatch this)."""
+    validate_public_url(req.full_url)
+    opener = urllib.request.build_opener(_PublicRedirectHandler())
+    return opener.open(req, timeout=timeout)
+
+
+def _http_read(req, timeout, limit=None, total_budget=None, public=False):
     """urlopen + bounded read. `timeout` stays the socket-inactivity
     timeout; `total_budget` (default 3x timeout) is the hard wall for
     connect + headers + body. Returns (status, body, headers).
-    HTTPError propagates (callers read its code/body as before)."""
+    HTTPError propagates (callers read its code/body as before).
+    public=True applies the SSRF guard (scheme/host/IP + per-hop
+    redirect validation); the default is for trusted connector
+    gateway URLs (sprite.internal) built by this code, never from
+    scraped content."""
     if total_budget is None:
         total_budget = timeout * 3
     deadline = time.monotonic() + total_budget
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("request exceeded its total budget")
-    with urllib.request.urlopen(
-            req, timeout=max(0.1, min(timeout, remaining))) as r:
+    sock = max(0.1, min(timeout, remaining))
+    opener = _public_open if public else urllib.request.urlopen
+    with opener(req, timeout=sock) as r:
         body = _read_stream(r, limit, deadline)
         return getattr(r, "status", 200), body, r.headers
 
@@ -540,6 +609,10 @@ def fetch(url, timeout=15, retries=None, sleep=time.sleep):
     408/429/5xx). A 403/404 is an answer, not a hiccup — never retried.
     Returns (status, body, ms, attempts)."""
     retries = FETCH_RETRIES if retries is None else retries
+    try:
+        validate_public_url(url)
+    except Exception as e:  # SSRF guard: a blocked URL is an answer
+        return 0, f"blocked: {e}".encode(), 0, 1
     t0 = time.time()
     status, body = 0, b""
     for attempt in range(retries + 1):
@@ -549,7 +622,8 @@ def fetch(url, timeout=15, retries=None, sleep=time.sleep):
             # Hard total budget per attempt (15s socket -> 45s wall):
             # a slow-drip source times out instead of hanging the pool.
             status, body, headers = _http_read(
-                req, timeout, limit=2_000_000, total_budget=timeout * 3)
+                req, timeout, limit=2_000_000, total_budget=timeout * 3,
+                public=True)
             if headers.get("Content-Encoding") == "gzip":
                 body = _gunzip_capped(body)
         except Exception as e:
@@ -697,7 +771,8 @@ def fetch_x_oembed(item, timeout=8):
         req = urllib.request.Request(
             url, headers={"User-Agent": UA["User-Agent"]})
         status, body, _headers = _http_read(
-            req, timeout, limit=200_000, total_budget=timeout * 2)
+            req, timeout, limit=200_000, total_budget=timeout * 2,
+            public=True)
     except Exception:
         return item
     if status != 200:
@@ -736,7 +811,8 @@ def fetch_x_source(handle, timeout=12, retries=1, sleep=time.sleep,
                          "X-Keenable-Title": "shepherd-night-patrol",
                          "User-Agent": UA["User-Agent"]})
             status, raw, headers = _http_read(
-                req, timeout, limit=1_000_000, total_budget=timeout * 2)
+                req, timeout, limit=1_000_000, total_budget=timeout * 2,
+                public=True)
             if headers.get("Content-Encoding") == "gzip":
                 raw = _gunzip_capped(raw)
             results = json.loads(raw).get("results") or []
@@ -760,6 +836,12 @@ def fetch_x_source(handle, timeout=12, retries=1, sleep=time.sleep,
 
 def parse_feed(body):
     items = []
+    # Entity-expansion guard: a feed declaring <!ENTITY ...> can blow
+    # up ET.fromstring; legitimate RSS/Atom never needs custom entities.
+    head = body[:200_000] if isinstance(body, (bytes, bytearray)) \
+        else str(body or "")[:200_000].encode("utf-8", "ignore")
+    if b"<!ENTITY" in head.upper():
+        return items
     try:
         root = ET.fromstring(body)
     except Exception:
@@ -1303,16 +1385,56 @@ def record_feedback(entry):
            "layer": str(entry.get("layer") or "")[:30],
            "total": entry.get("total") if isinstance(entry.get("total"), (int, float)) else None}
     DATA.mkdir(exist_ok=True)
+    _rotate_feedback()
     with FEEDBACK_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
     return row
 
 
-def load_feedback():
+FEEDBACK_KEEP_LINES = int(os.environ.get("FEEDBACK_KEEP_LINES", "1000"))
+FEEDBACK_MAX_BYTES = int(os.environ.get("FEEDBACK_MAX_BYTES", "1048576"))
+
+
+def _rotate_feedback():
+    """Bound the public feedback file: past the byte cap, keep only
+    the most recent FEEDBACK_KEEP_LINES verdicts. Best-effort — a
+    rotation failure must never lose the vote being recorded."""
+    try:
+        if not FEEDBACK_FILE.exists() \
+                or FEEDBACK_FILE.stat().st_size <= FEEDBACK_MAX_BYTES:
+            return
+        lines = _tail_lines(FEEDBACK_FILE, FEEDBACK_KEEP_LINES)
+        tmp = FEEDBACK_FILE.with_suffix(".jsonl.tmp")
+        tmp.write_text("\n".join(lines) + ("\n" if lines else ""),
+                       encoding="utf-8")
+        tmp.replace(FEEDBACK_FILE)
+    except Exception:
+        pass
+
+
+def _tail_lines(path, max_lines, max_bytes=2_000_000):
+    """Last max_lines lines of a file, reading at most max_bytes from
+    the end — reflect() never loads an unbounded feedback file."""
+    try:
+        size = path.stat().st_size
+    except Exception:
+        return []
+    with path.open("rb") as f:
+        f.seek(max(0, size - max_bytes))
+        chunk = f.read()
+    lines = chunk.decode("utf-8", "ignore").splitlines()
+    if size > max_bytes and lines:
+        lines = lines[1:]  # first line may be cut mid-row
+    return lines[-max_lines:] if max_lines else lines
+
+
+def load_feedback(limit=None):
+    """Most recent verdicts only (default FEEDBACK_KEEP_LINES)."""
     if not FEEDBACK_FILE.exists():
         return []
     rows = []
-    for line in FEEDBACK_FILE.read_text(encoding="utf-8").splitlines():
+    for line in _tail_lines(FEEDBACK_FILE,
+                            FEEDBACK_KEEP_LINES if limit is None else limit):
         try:
             rows.append(json.loads(line))
         except Exception:
@@ -1557,7 +1679,7 @@ def fetch_evidence(candidate, fetch_fn=None, max_pages=3, timeout=10):
         queue = [candidate.get("url") or ""]
     while queue and len(pages) < max_pages:
         url = queue.pop(0)
-        if not url.startswith("http"):
+        if urlparse(url).scheme not in ("http", "https"):
             continue
         try:
             status, body, _ms, _att = fetch_fn(url)

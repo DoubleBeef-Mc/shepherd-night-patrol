@@ -843,6 +843,13 @@ body.sweater .sweater-banner{display:block}
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+/* Scraped URLs are untrusted: only http/https (or same-page anchors)
+   may become an href — javascript:/data: degrade to inert "#". */
+const safeUrl=u=>{const v=String(u??"").trim();
+  if(v.startsWith("#"))return esc(v);
+  try{const p=new URL(v,location.href);
+    return (p.protocol==="http:"||p.protocol==="https:")?esc(p.href):"#"}
+  catch(e){return "#"}};
 let STATE=null;
 const PARAMS=new URLSearchParams(location.search);
 const STATIC_DEMO=!!window.__DEMO_STATE__;
@@ -865,7 +872,7 @@ const emptyActions=(...links)=>`<span class="empty-actions">${links.map(
     ?`<button type="button" data-run-patrol>${label}</button>`
     :href==="#clear"
     ?`<button type="button" data-clear-filters>${label}</button>`
-    :`<a href="${href}">${label}</a>`).join("")}</span>`;
+    :`<a href="${safeUrl(href)}">${esc(label)}</a>`).join("")}</span>`;
 document.addEventListener("click",e=>{
   if(e.target.closest("[data-run-patrol]")){
     $("run-btn").scrollIntoView({behavior:reduced?"auto":"smooth",block:"center"});
@@ -929,7 +936,7 @@ async function load(){
   $("n-src").textContent=st.sources_ok!=null?`${st.sources_ok}/${st.sources}`:"–";
   if(st.sources)$("map-live").textContent=`${st.sources} sources · nightly`;
   $("updated").textContent="Updated: "+(s.updated_at||"not patrolled yet");
-  if(s.issue_url)$("issue").innerHTML=`Morning brief: <a href="${esc(s.issue_url)}" target="_blank" rel="noopener">open the GitHub issue</a>`;
+  if(s.issue_url)$("issue").innerHTML=`Morning brief: <a href="${safeUrl(s.issue_url)}" target="_blank" rel="noopener">open the GitHub issue</a>`;
   // Map dots: verified sources=cyan, new finds=gold, expiring=red.
   // Positions follow the patrol route so the scene reads as a route, not confetti.
   const map=$("map");map.querySelectorAll(".dot").forEach(d=>d.remove());
@@ -973,7 +980,7 @@ async function load(){
   $("dl-count").textContent=dlRows.length?`${dlRows.filter(d=>d.days_left<=7).length} within 7 days`:"";
   $("dls").innerHTML=dlRows.map(d=>{
     const level=alertBy[d.title];
-    return `<div class="dl"><div class="row"><span><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>${
+    return `<div class="dl"><div class="row"><span><a href="${safeUrl(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>${
       level?`<span class="level ${esc(level)}">${esc(level.toUpperCase())}</span>`:""}${
       d.watch_status?`<span class="watch-status ${esc(d.watch_status)}">${esc(d.watch_status.toUpperCase())}</span>`:""}</span>
     <span class="days ${d.days_left<=3?"urgent":""}">${daysLabel(d.days_left)}</span></div>
@@ -989,7 +996,7 @@ async function load(){
     (mem.backend==="pinecone"?" (vector, hashed embeddings)":"");
   const fb=$("fresh-box");
   if(box.uploaded&&box.url){fb.className="";fb.innerHTML=
-    `Box archive · <a href="${esc(box.url)}" target="_blank" rel="noopener">${esc(box.name||"latest brief")}</a>`}
+    `Box archive · <a href="${safeUrl(box.url)}" target="_blank" rel="noopener">${esc(box.name||"latest brief")}</a>`}
   else if(box.configured){fb.className="";fb.textContent=
     box.status==="error"?"Box archive · last sync failed":"Box archive · connected"}
   else{fb.className="dim";fb.textContent="Box archive · not configured"}
@@ -1099,14 +1106,28 @@ $("run-btn").addEventListener("click",async()=>{
   const b=$("run-btn");b.disabled=true;b.textContent="Patrolling…";
   $("status").textContent="Patrol running";
   try{
+    const headers={"Content-Type":"application/json"};
+    const ptok=store.get("shepherd-patrol-token","");
+    if(ptok)headers["X-Patrol-Token"]=ptok;
+    const profHeaders={...headers};
+    const profTok=store.get("shepherd-profile-token","");
+    if(profTok)profHeaders["X-Profile-Token"]=profTok;
     const r=await fetch("/api/patrol",{method:"POST",
-      headers:{"Content-Type":"application/json"},
+      headers:profHeaders,
       body:JSON.stringify({profile:PROFILE})});
     const j=await r.json().catch(()=>({}));
     if(r.ok||j.error==="patrol already running"){
+      delete b.dataset.tokenRetried;
       b.textContent="Patrolling…";
       if(!patrolTimer){pollPatrol();patrolTimer=setInterval(pollPatrol,1200)}
+    }else if(r.status===401&&!b.dataset.tokenRetried){
+      b.dataset.tokenRetried="1";
+      const entered=prompt("This Sprite protects the patrol trigger. Owner token:");
+      b.disabled=false;b.textContent="Run patrol now";
+      if(entered){store.set("shepherd-patrol-token",entered);b.click()}
+      else toast("Patrol trigger is owner-token protected on this Sprite.");
     }else{
+      delete b.dataset.tokenRetried;
       b.textContent=j.error==="cooldown"?`Cooldown ${j.retry_in_s}s`:
         r.status===401?"Owner token needed":"Patrol not started";
       toast(j.error==="cooldown"?
@@ -1126,7 +1147,7 @@ function showMapTip(title,detail,url){
   const tip=$("map-tip");
   tip.innerHTML=`<button type="button" class="close" aria-label="Close">×</button>`+
     `<b>${esc(title||"Patrol point")}</b>${esc(detail||"")}`+
-    (url?`<div style="margin-top:6px"><a href="${esc(url)}" target="_blank" rel="noopener">Open official page</a></div>`:"");
+    (url?`<div style="margin-top:6px"><a href="${safeUrl(url)}" target="_blank" rel="noopener">Open official page</a></div>`:"");
   tip.classList.add("show");
   tip.querySelector(".close").addEventListener("click",()=>tip.classList.remove("show"));
 }
@@ -1201,7 +1222,7 @@ function detailHtml(c){
   if(sig.engagement_total)rows.push(`<li><b>Discussion:</b> ${sig.engagement_total} points/replies where reported.</li>`);
   if(sig.age_hours!=null)rows.push(`<li><b>Age:</b> published about ${sig.age_hours}h ago.</li>`);
   if((c.cluster_urls||[]).length>1)rows.push(`<li><b>Same story, other reports:</b> `+
-    c.cluster_urls.map(u=>`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(String(u).replace(/^https?:\/\//,"").slice(0,52))}</a>`).join(" · ")+`</li>`);
+    c.cluster_urls.map(u=>`<a href="${safeUrl(u)}" target="_blank" rel="noopener">${esc(String(u).replace(/^https?:\/\//,"").slice(0,52))}</a>`).join(" · ")+`</li>`);
   rows.push(`<li><b>Next step:</b> open the official page, confirm quota / card / region / deadline, then claim. The agent never auto-claims.</li>`);
   const v=c.verification;
   let verify="";
@@ -1235,7 +1256,7 @@ function fallbackHtml(){
       recent.map(r=>{const v=r.verification||{};return `
       <article class="recent-row">
         <div class="score-badge"><b>${esc(r.total??"–")}</b><span>POINTS</span></div>
-        <div><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(String(v.summary_en||r.title||"").slice(0,150))}</a>
+        <div><a href="${safeUrl(r.url)}" target="_blank" rel="noopener">${esc(String(v.summary_en||r.title||"").slice(0,150))}</a>
         <div class="recent-meta">found ${esc(r.found_date||"earlier")} · ${esc(r.layer||"")} · ${esc(r.source||"")}${v.verified?" · verified":" · unverified"}</div>
         </div></article>`}).join("");
   }
@@ -1249,7 +1270,7 @@ function fallbackHtml(){
         before claiming.</div>`+
       watched.map(d=>`
       <div class="watched-row">
-        <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>
+        <a href="${safeUrl(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>
         <span class="days ${d.days_left<=3?"urgent":""}">${daysLabel(d.days_left)} · ${esc(d.deadline||"")}</span>
       </div>`).join("");
   }
@@ -1277,7 +1298,7 @@ function renderCands(){
     return `
     <article class="cand" data-key="${esc(k)}">
       <div class="score-badge"><b>${c.total}</b><span>POINTS</span></div>
-      <div><a class="title" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String((c.verification||{}).summary_en||c.title).slice(0,160))}</a>
+      <div><a class="title" href="${safeUrl(c.url)}" target="_blank" rel="noopener">${esc(String((c.verification||{}).summary_en||c.title).slice(0,160))}</a>
       ${(c.verification||{}).summary_en&&c.verification.summary_en!==c.title?`<div class="orig">${esc(String(c.title).slice(0,120))}</div>`:""}
       <div class="src">${esc(c.layer)} · ${esc((c.cluster_sources||[c.source]).join(", "))}</div>
       <div>${chips(c)}${c.verification?`<span class="verify-badge ${c.verification.verified?"ok":"low"}">${c.verification.verified?"verified":"unverified"} · ${esc(c.verification.confidence||"low")} confidence</span>`:""}${c.possible_repeat?`<span class="chip repeat">possible repeat of an earlier find</span>`:""}</div>
@@ -1310,7 +1331,7 @@ function renderSaved(){
   $("saved-count").textContent=localN?`(${localN})`:"";
   $("saved-panel-count").textContent=items.length?`${items.length} saved`:"";
   $("saved-list").innerHTML=items.length?items.map(c=>`
-    <div class="saved-row"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String(c.title).slice(0,110))}</a>
+    <div class="saved-row"><a href="${safeUrl(c.url)}" target="_blank" rel="noopener">${esc(String(c.title).slice(0,110))}</a>
     <span class="muted">${c.owner?"via GitHub save":(c.total!=null?esc(c.total)+" pts":"")}</span>
     ${c.owner?"":`<button type="button" data-unsave="${esc(keyOf(c))}">Remove</button>`}</div>`).join("")
     :`<div class="empty">Nothing saved yet — tap Save on a find and it stays here on this device.${emptyActions(["Browse today's finds","#finds-panel"],["Ask Shepherd","#ask-panel"])}</div>`;
@@ -1328,7 +1349,9 @@ async function sendVote(c,vote){
   if(DEMO){toast("Demo mode: verdict kept on this device only.");return}
   try{
     const r=await fetch("/api/feedback",{method:"POST",
-      headers:{"Content-Type":"application/json"},
+      headers:{"Content-Type":"application/json",
+        ...(store.get("shepherd-profile-token","")?
+          {"X-Profile-Token":store.get("shepherd-profile-token","")}:{})},
       body:JSON.stringify({vote,fp:keyOf(c),title:c.title,source:c.source,
                            layer:c.layer,total:c.total,profile:PROFILE})});
 
@@ -1447,7 +1470,7 @@ function renderNearMisses(){
     .sort((a,b)=>b.total-a.total).slice(0,6);
   $("near-count").textContent=near.length?`${near.length} close to the bar`:"";
   $("near-misses").innerHTML=near.length?near.map(c=>`
-    <div class="mini-row"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(String((c.verification||{}).summary_en||c.title).slice(0,95))}</a>
+    <div class="mini-row"><a href="${safeUrl(c.url)}" target="_blank" rel="noopener">${esc(String((c.verification||{}).summary_en||c.title).slice(0,95))}</a>
     <span class="pts">${c.total} pts</span></div>`).join("")
     :`<div class="empty">Nothing in the 14–19 band on the last patrol. The sieve was strict, or the night was quiet.${emptyActions(["Run patrol now","#run"],["Deadline Watch","#deadlines-panel"])}</div>`;
 }
@@ -1455,7 +1478,7 @@ function renderWatching(){
   const s=STATE||{},sh=s.source_health||{};
   const rows=[];
   (s.watch_changes||[]).forEach(ch=>rows.push(
-    `<div class="mini-row"><a href="${esc(ch.url)}" target="_blank" rel="noopener">${esc(ch.title)}</a>
+    `<div class="mini-row"><a href="${safeUrl(ch.url)}" target="_blank" rel="noopener">${esc(ch.title)}</a>
      <span class="watch-status ${ch.kind==="gone"?"gone":"changed"}">${esc(ch.kind.toUpperCase())}</span></div>`));
   const alive=(s.deadlines||[]).filter(d=>d.watch_status==="alive").length;
   const watched=(s.deadlines||[]).length;
@@ -1494,7 +1517,7 @@ function renderBounties(){
       <div class="bounty-amt">$${Number(b.amount_usd||0).toLocaleString()}
         <small>${b.total} pts</small></div>
       <div class="bounty-main">
-        <a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.title)}</a>${b.is_new?'<span class="badge new">NEW</span>':""}${badge}${warns}
+        <a href="${safeUrl(b.url)}" target="_blank" rel="noopener">${esc(b.title)}</a>${b.is_new?'<span class="badge new">NEW</span>':""}${badge}${warns}
         <div class="bounty-meta">${esc(metaBits)}</div>
         ${b.why_for_you?`<div class="bounty-why">${esc(b.why_for_you)}</div>`:""}
       </div></div>`}).join("")
@@ -1516,7 +1539,7 @@ function renderProfile(){
   $("pf-languages").innerHTML=LANGUAGES.map(l=>
     `<button type="button" data-language="${esc(l)}" aria-pressed="${(PROFILE.languages||[]).includes(l)}">${esc(l)}</button>`).join("");
 }
-async function saveProfile(){
+async function saveProfile(retried){
   store.set("shepherd-profile",PROFILE);
   $("minscore").value=String([0,14,20].includes(+PROFILE.min_score)?PROFILE.min_score:14);
   renderCands();renderBounties();
@@ -1528,8 +1551,10 @@ async function saveProfile(){
     const r=await fetch("/api/profile",{method:"POST",headers,
       body:JSON.stringify(PROFILE)});
     if(r.status===401){
-      const entered=prompt("This Sprite protects profile writes. Owner token:");
-      if(entered){store.set("shepherd-profile-token",entered);return saveProfile()}
+      if(!retried){
+        const entered=prompt("This Sprite protects profile writes. Owner token:");
+        if(entered){store.set("shepherd-profile-token",entered);return saveProfile(true)}
+      }
       toast("Profile kept on this device only.");return;
     }
     if(r.ok)toast("Profile saved — tonight's sieve ranks for you.");

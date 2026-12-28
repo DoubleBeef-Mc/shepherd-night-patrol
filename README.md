@@ -295,12 +295,23 @@ respected. Demo screenshot: `docs/dashboard-demo.svg` (labelled demo data); full
 - **Watchdog** — `watchdog.sh` keeps serve + loop alive: every 30s it
   checks both processes and the `/healthz` answer, relaunching whichever
   died (setsid, environment inherited). `run.sh` ends in the watchdog.
-- **Public-surface guards** — patrol trigger cooldown (1800s on the
-  public Sprite), Ask per-client cooldown + global per-minute and
-  per-day caps, feedback rate limit, and optional `PROFILE_TOKEN`:
-  unset, profile writes stay open as before; set, they need the
-  `X-Profile-Token` header (the dashboard prompts the owner once and
-  remembers it on the device).
+- **Public-surface guards** (security audit round, 2026-12-28) —
+  SSRF guard on every public fetch: http/https only, internal hosts
+  (`sprite.internal`, localhost, private/reserved IPs, mixed DNS
+  answers) rejected, every redirect hop re-validated, so a crafted
+  lead cannot make the patrol GET its own connector gateways;
+  scraped URLs only become links when http/https (`safeUrl`, no
+  `javascript:` hrefs); feeds declaring `<!ENTITY` are refused;
+  all POSTs check Origin/Sec-Fetch-Site + Content-Type (no cross-site
+  driving); CSP/frame/nosniff headers; feedback file rotates and
+  reflection reads only the recent tail. Patrol trigger stays public
+  behind its cooldown (1800s on the public Sprite) so judges can run
+  it — `PATROL_TOKEN` can gate it, at the cost of the demo button.
+  Owner-profile writes are locked by default: they need
+  `PROFILE_TOKEN` set plus the `X-Profile-Token` header (dashboard
+  prompts the owner once, remembers it on the device). Ask/voice
+  keep global daily caps plus per-client sub-quotas (50/20 a day),
+  so one client cannot grab the whole day's budget.
 - **Calendar export** — `GET /api/calendar.ics` downloads watchlist
   deadlines plus saved finds as iCalendar events with day-before alarms.
 - **Judge tour** — `?tour=1` or the Judge tour button walks the
@@ -427,13 +438,13 @@ dl.new Custom API brains, Pinecone, Box, Deepgram; name prefix
 | `BOUNTY_FEED_URL` / `BOUNTY_FEED_FALLBACK_URL` | dailybugbounties JSON / earn-now | bounty aggregator feeds (leads only) |
 | `BOX_GATEWAY` | `http://sprite.internal/v1/gateway/box/TMANm-llWaQFk3Ks2g3IIg` | Box partner connector gateway; briefs archive to Box (verified live 2026-12-27); set empty to disable |
 | `BOX_FOLDER` | `Shepherd Night Patrol` | Box folder the briefs land in |
-| `PROFILE_TOKEN` | unset (profile writes open) | if set, profile writes need `X-Profile-Token` |
+| `PROFILE_TOKEN` | unset (profile writes locked) | set it and present `X-Profile-Token` to save the owner profile |
 | `STALE_AFTER_S` | `108000` (30h) | patrol data older than this is labelled stale |
-| `ASK_GLOBAL_PER_DAY` | `200` | Ask Shepherd global daily cap |
+| `ASK_GLOBAL_PER_DAY` / `ASK_CLIENT_PER_DAY` | `200` / `50` | Ask global + per-client daily caps |
 | `WATCHDOG_CHECK_S` | `30` | watchdog check interval |
 | `DEEPGRAM_GATEWAY` | `http://sprite.internal/v1/gateway/deepgram/F2IYoCdDsgSalDCUJo2DIg` | Deepgram partner connector gateway; TTS and STT verified live 2026-12-27 (STT human-tested); set empty to disable |
 | `DEEPGRAM_STT_MODEL` / `DEEPGRAM_TTS_MODEL` | `nova-3` / `aura-2-thalia-en` | voice models |
-| `VOICE_COOLDOWN_S` / `VOICE_GLOBAL_PER_DAY` | `15` / `60` | voice rate limits |
+| `VOICE_COOLDOWN_S` / `VOICE_GLOBAL_PER_DAY` / `VOICE_CLIENT_PER_DAY` | `15` / `60` / `20` | voice rate limits |
 
 The deadline-sentinel list lives in `WATCHLIST` in `agent.py`, owner-maintained;
 the agent only counts down.

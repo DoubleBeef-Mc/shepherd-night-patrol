@@ -2,6 +2,15 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import agent
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch):
+    # SSRF guard resolves hosts; tests use .example names, so resolve
+    # everything to a public IP unless a test overrides the resolver.
+    monkeypatch.setattr(agent, "_resolve_host",
+                        lambda host: ["93.184.216.34"])
 
 
 def test_score_strong_free_offer():
@@ -149,7 +158,7 @@ def test_fetch_retries_transient_then_succeeds(monkeypatch):
         if calls["n"] < 3:
             raise _http_error(503)
         return _Resp(200, b"hello")
-    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(agent, "_public_open", fake)
     status, body, ms, attempts = agent.fetch("https://x.example", sleep=lambda s: None)
     assert status == 200 and body == b"hello" and attempts == 3
 
@@ -159,7 +168,7 @@ def test_fetch_never_retries_403(monkeypatch):
     def fake(req, timeout=15):
         calls["n"] += 1
         raise _http_error(403)
-    monkeypatch.setattr(agent.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(agent, "_public_open", fake)
     status, body, ms, attempts = agent.fetch("https://x.example", sleep=lambda s: None)
     assert status == 403 and attempts == 1 and calls["n"] == 1
 
@@ -1025,7 +1034,9 @@ def test_freshness_labels_stale(monkeypatch):
 def test_profile_token_gate(monkeypatch):
     import server
     monkeypatch.delenv("PROFILE_TOKEN", raising=False)
-    assert server._profile_authorized({}) is True
+    assert server._profile_authorized({}) is False  # locked by default
+    assert server._profile_authorized(
+        {"X-Profile-Token": "anything"}) is False
     monkeypatch.setenv("PROFILE_TOKEN", "owner-only")
     assert server._profile_authorized({}) is False
     assert server._profile_authorized(
@@ -1262,7 +1273,7 @@ class _DripResp:
 
 
 def test_fetch_slow_drip_times_out_on_total_budget(monkeypatch):
-    monkeypatch.setattr(agent.urllib.request, "urlopen",
+    monkeypatch.setattr(agent, "_public_open",
                         lambda req, timeout=15: _DripResp())
     t0 = _time.monotonic()
     # socket timeout 0.1s -> hard total budget 0.3s, no retries
@@ -1292,7 +1303,7 @@ def test_fetch_gzip_bomb_capped(monkeypatch):
     bomb = _gzip.compress(b"A" * 5_000_000)
     assert len(bomb) < 100_000  # tiny on the wire, huge inflated
     monkeypatch.setattr(
-        agent.urllib.request, "urlopen",
+        agent, "_public_open",
         lambda req, timeout=15: _Resp(
             200, bomb, headers={"Content-Encoding": "gzip"}))
     status, body, ms, attempts = agent.fetch(
@@ -1507,7 +1518,7 @@ def test_parse_oembed_text_author_must_match():
 def test_fetch_x_source_query_shape_and_oembed_enrich(monkeypatch):
     calls = []
 
-    def fake_http_read(req, timeout, limit=None, total_budget=None):
+    def fake_http_read(req, timeout, limit=None, total_budget=None, **kw):
         calls.append(req)
         body = _json.dumps({"results": [_x_result(
             days_ago=0)]}).encode()
@@ -1538,7 +1549,7 @@ def test_fetch_x_source_query_shape_and_oembed_enrich(monkeypatch):
 def test_fetch_x_source_down_degrades_not_hangs(monkeypatch):
     monkeypatch.setattr(agent, "_keenable_gate", lambda sleep=None: None)
 
-    def boom(req, timeout, limit=None, total_budget=None):
+    def boom(req, timeout, limit=None, total_budget=None, **kw):
         raise TimeoutError("keenable drip")
 
     monkeypatch.setattr(agent, "_http_read", boom)
@@ -1546,7 +1557,7 @@ def test_fetch_x_source_down_degrades_not_hangs(monkeypatch):
         "xai", sleep=lambda s: None)
     assert status == 0 and attempts == 2  # one bounded retry, then down
 
-    def forbidden(req, timeout, limit=None, total_budget=None):
+    def forbidden(req, timeout, limit=None, total_budget=None, **kw):
         raise urllib.error.HTTPError(req.full_url, 403, "no", {}, None)
 
     monkeypatch.setattr(agent, "_http_read", forbidden)
@@ -1604,3 +1615,114 @@ def test_x_evidence_comes_from_official_site_not_post():
     evidence, pages = agent.fetch_evidence(
         {**cand, "official_links": []}, fetch_fn=fake_fetch)
     assert evidence == [] and pages == []
+
+
+# ---- security audit round (2026-12-28): SSRF / CSRF / quota / XSS ----
+def test_ssrf_blocks_internal_and_bad_schemes(monkeypatch):
+    for url in ("http://sprite.internal/v1/gateway/github/ID",
+                "http://localhost:8080/api/state",
+                "http://127.0.0.1/admin", "http://10.0.0.5/",
+                "http://[::1]/", "file:///etc/passwd",
+                "javascript:alert(1)", "gopher://x.example/",
+                "https://user:pass@x.example/"):
+        status, body, _ms, attempts = agent.fetch(
+            url, retries=2, sleep=lambda s: None)
+        assert status == 0 and attempts == 1 and b"blocked" in body, url
+
+
+def test_ssrf_blocks_host_resolving_to_private(monkeypatch):
+    monkeypatch.setattr(agent, "_resolve_host", lambda host: ["192.168.1.1"])
+    status, body, _ms, _a = agent.fetch("https://evil.example/",
+                                        retries=0, sleep=lambda s: None)
+    assert status == 0 and b"non-public" in body
+    # mixed public+private answers are blocked too (rebinding shape)
+    monkeypatch.setattr(agent, "_resolve_host",
+                        lambda host: ["93.184.216.34", "10.0.0.1"])
+    try:
+        agent.validate_public_url("https://evil.example/")
+        raise AssertionError("mixed resolution accepted")
+    except ValueError:
+        pass
+
+
+def test_ssrf_redirect_hop_revalidated(monkeypatch):
+    handler = agent._PublicRedirectHandler()
+    req = agent.urllib.request.Request("https://x.example/start")
+    try:
+        handler.redirect_request(
+            req, None, 302, "Found", {},
+            "http://sprite.internal/v1/gateway/box/ID")
+        raise AssertionError("redirect to internal accepted")
+    except ValueError:
+        pass
+    ok = handler.redirect_request(req, None, 302, "Found", {},
+                                  "https://x.example/landing")
+    assert ok.full_url == "https://x.example/landing"
+
+
+def test_parse_feed_rejects_entity_expansion():
+    evil = (b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY a "xxxxxxxxxx">'
+            b'<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+            b'<rss><channel><item><title>&b;</title>'
+            b'<link>https://x.example</link></item></channel></rss>')
+    assert agent.parse_feed(evil) == []
+    good = (b'<rss><channel><item><title>Free credits</title>'
+            b'<link>https://x.example</link></item></channel></rss>')
+    assert agent.parse_feed(good)[0]["title"] == "Free credits"
+
+
+def test_feedback_rotation_and_tail_load(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "FEEDBACK_FILE", tmp_path / "feedback.jsonl")
+    monkeypatch.setattr(agent, "DATA", tmp_path)
+    monkeypatch.setattr(agent, "FEEDBACK_MAX_BYTES", 2000)
+    monkeypatch.setattr(agent, "FEEDBACK_KEEP_LINES", 10)
+    for i in range(60):
+        agent.record_feedback({"vote": "useful", "fp": f"fp{i}",
+                               "title": "t" * 100, "source": "S",
+                               "layer": "Official"})
+    lines = (tmp_path / "feedback.jsonl").read_text().splitlines()
+    assert len(lines) <= 11  # rotated, never grows unbounded
+    rows = agent.load_feedback()
+    assert len(rows) <= 10 and rows[-1]["fp"] == "fp59"
+
+
+def test_post_origin_and_content_type_guard():
+    import server
+    host = {"Host": "shepherd.example", "Content-Type": "application/json"}
+    assert server._post_allowed(host, "/api/ask")[0] is True
+    assert server._post_allowed(
+        {**host, "Origin": "https://shepherd.example"}, "/api/ask")[0]
+    assert not server._post_allowed(
+        {**host, "Origin": "https://evil.example"}, "/api/ask")[0]
+    assert not server._post_allowed(
+        {**host, "Sec-Fetch-Site": "cross-site"}, "/api/patrol")[0]
+    assert not server._post_allowed(
+        {"Host": "h", "Content-Type": "application/x-www-form-urlencoded"},
+        "/api/feedback")[0]
+    assert server._post_allowed(
+        {"Host": "h", "Content-Type": "audio/webm"}, "/api/voice/ask")[0]
+    assert not server._post_allowed(
+        {"Host": "h", "Content-Type": "application/json"},
+        "/api/voice/ask")[0]
+    assert server._post_allowed({"Host": "h"}, "/api/voice/brief")[0]
+
+
+def test_client_daily_subquota():
+    import server
+    store = {}
+    now = 1_000_000.0
+    assert server._client_day_ok(store, "a", now, cap=2)
+    assert server._client_day_ok(store, "a", now + 1, cap=2)
+    assert not server._client_day_ok(store, "a", now + 2, cap=2)
+    assert server._client_day_ok(store, "b", now + 2, cap=2)  # others fine
+    assert server._client_day_ok(store, "a", now + 90000, cap=2)  # window slides
+
+
+def test_dashboard_safe_url_and_security_headers():
+    import server
+    html = (Path(agent.__file__).parent / "web" / "index.html").read_text()
+    assert "const safeUrl=" in html
+    assert 'href="${esc(' not in html  # every dynamic href is scheme-checked
+    names = {n for n, _v in server._SECURITY_HEADERS}
+    assert {"Content-Security-Policy", "X-Frame-Options",
+            "X-Content-Type-Options"} <= names

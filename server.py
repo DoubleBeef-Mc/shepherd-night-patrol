@@ -3,8 +3,13 @@
 + owner feedback (the agent's reflection loop).
 POST /api/patrol triggers one patrol round in a background thread.
 Safety: concurrent runs are rejected, a cooldown prevents spam, and the
-manual run never opens a GitHub issue. Set PATROL_TOKEN to require an
-X-Patrol-Token header on the trigger endpoint. A run stuck past
+manual run never opens a GitHub issue. The trigger stays public by
+default (judges must be able to run a patrol) behind the cooldown;
+set PATROL_TOKEN to require an X-Patrol-Token header instead — that
+locks the demo button for everyone without the token. Owner-profile
+writes are the opposite default: locked unless PROFILE_TOKEN is set
+and presented. All POSTs check Origin/Sec-Fetch-Site and
+Content-Type, so other sites cannot drive this dashboard cross-site. A run stuck past
 PATROL_STUCK_S (default 720s) is released automatically by the status
 and trigger endpoints (2026-12-27: one patrol hung 110 minutes and
 locked the trigger until restart); the zombie thread's generation
@@ -22,7 +27,8 @@ verified live 2026-12-27, STT human-tested with a real recording);
 disabled
 they answer 503 voice_not_configured, never fake audio or transcripts.
 Voice calls share a stricter rate limit (public quota guard)."""
-import hashlib, json, os, threading, time
+import hashlib, hmac, json, os, threading, time
+from urllib.parse import urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -41,6 +47,8 @@ _voted = set()  # (client hash, fingerprint) — one verdict per client per find
 ASK_COOLDOWN_S = int(os.environ.get("ASK_COOLDOWN_S", "10"))
 ASK_GLOBAL_PER_MIN = int(os.environ.get("ASK_GLOBAL_PER_MIN", "20"))
 ASK_GLOBAL_PER_DAY = int(os.environ.get("ASK_GLOBAL_PER_DAY", "200"))
+ASK_CLIENT_PER_DAY = int(os.environ.get("ASK_CLIENT_PER_DAY", "50"))
+_ask_client_day = {}  # client hash -> [timestamps] (anti quota-grab)
 _ask_last = {}   # client hash -> last ask time
 _ask_window = []  # global ask timestamps (60s sliding window)
 _ask_day = []     # global ask timestamps (24h sliding window, quota guard)
@@ -48,8 +56,26 @@ _feedback_last = {}  # client hash -> [timestamps] (verdict spam guard)
 VOICE_COOLDOWN_S = int(os.environ.get("VOICE_COOLDOWN_S", "15"))
 VOICE_GLOBAL_PER_DAY = int(os.environ.get("VOICE_GLOBAL_PER_DAY", "60"))
 VOICE_MAX_AUDIO = 2 * 1024 * 1024
+VOICE_CLIENT_PER_DAY = int(os.environ.get("VOICE_CLIENT_PER_DAY", "20"))
+_voice_client_day = {}  # client hash -> [timestamps] (anti quota-grab)
 _voice_last = {}   # client hash -> last voice call time
 _voice_day = []    # global voice timestamps (24h quota guard)
+# Dashboard is inline script/style + blob audio; CSP allows exactly
+# that and nothing framed, based, or form-posted elsewhere. Mic is
+# same-origin only (Ask by voice), camera/geolocation off.
+_SECURITY_HEADERS = (
+    ("Content-Security-Policy",
+     "default-src 'self'; script-src 'unsafe-inline'; "
+     "style-src 'unsafe-inline'; img-src 'self' data:; "
+     "media-src 'self' blob:; connect-src 'self'; "
+     "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+    ("X-Frame-Options", "DENY"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "same-origin"),
+    ("Permissions-Policy",
+     "microphone=(self), camera=(), geolocation=()"),
+)
+_reflection_cache = {"key": None, "value": None}
 
 
 def _parse_content_length(headers):
@@ -71,12 +97,64 @@ def _prune_client_map(mapping, now, max_age, cap=4096):
         mapping.pop(key, None)
 
 
+def _token_matches(headers, env_name, header_name):
+    token = os.environ.get(env_name, "")
+    presented = headers.get(header_name) or ""
+    return bool(token) and hmac.compare_digest(presented, token)
+
+
 def _profile_authorized(headers):
-    """Owner-profile writes: open until PROFILE_TOKEN is set in the
-    Sprite environment, then X-Profile-Token must match. The public
-    dashboard can still be browsed and voted on either way."""
-    token = os.environ.get("PROFILE_TOKEN", "")
-    return not token or headers.get("X-Profile-Token") == token
+    """Owner-profile writes are locked by default (2026-12-28 audit:
+    anyone could rewrite the owner profile). They need PROFILE_TOKEN
+    set in the Sprite environment AND a matching X-Profile-Token
+    header; unset means writes stay disabled, profile lives on the
+    owner's device only. Browsing/voting/Ask stay public either way."""
+    return _token_matches(headers, "PROFILE_TOKEN", "X-Profile-Token")
+
+
+def _post_allowed(headers, route):
+    """CSRF guard for every POST. Browsers always send Origin on POST,
+    so a present Origin must be same-host; Sec-Fetch-Site, when sent,
+    must be same-origin/none. No Origin at all = non-browser client
+    (curl, health checks) — allowed, rate limits still apply.
+    Content-Type must match the route, so a cross-site form post
+    (urlencoded/multipart) can never reach a JSON endpoint."""
+    origin = headers.get("Origin") or ""
+    if origin:
+        host = headers.get("Host") or ""
+        if urlparse(origin).netloc.lower() != host.lower():
+            return False, "cross-site origin rejected"
+    fetch_site = (headers.get("Sec-Fetch-Site") or "").lower()
+    if fetch_site and fetch_site not in ("same-origin", "none"):
+        return False, "cross-site request rejected"
+    ctype = (headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if route == "/api/voice/ask":
+        if not (ctype.startswith("audio/") or ctype == "application/octet-stream"):
+            return False, "audio content-type required"
+    elif route == "/api/voice/brief":
+        if ctype and ctype != "application/json":
+            return False, "json content-type required"
+    elif ctype != "application/json":
+        return False, "json content-type required"
+    return True, ""
+
+
+def _client_day_ok(store, client, now, cap):
+    """Per-client daily sub-quota inside the global pool: one client
+    cannot grab the whole day's Ask/voice budget before judges wake
+    up. Caps are generous (50 Ask / 20 voice) so a shared proxy IP
+    still leaves a usable demo. Caller holds _lock; returns True and
+    records the hit when allowed."""
+    hits = [t for t in store.get(client, []) if now - t < 86400]
+    if len(hits) >= cap:
+        store[client] = hits
+        return False
+    if len(store) > 4096:
+        for key in [k for k, v in store.items()
+                    if not v or now - max(v) >= 86400]:
+            store.pop(key, None)
+    store[client] = hits + [now]
+    return True
 
 
 def _live_state():
@@ -128,7 +206,7 @@ def _live_state():
     state["box"] = box
     state["voice"] = agent.deepgram_status()
     state["freshness"] = agent.freshness(state)
-    state["profile_protected"] = bool(os.environ.get("PROFILE_TOKEN", ""))
+    state["profile_protected"] = True  # locked unless token presented
     return state
 
 
@@ -226,6 +304,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            for name, value in _SECURITY_HEADERS:
+                self.send_header(name, value)
             self.end_headers()
             if getattr(self, "_head_only", False):
                 return
@@ -259,7 +339,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, _live_state())
         elif route == "/api/reflection":
             import agent
-            self._send(200, agent.reflect(save=False))
+            # Cache on the feedback file's mtime/size: repeat polls
+            # never re-parse the file, a new vote invalidates at once.
+            try:
+                st = agent.FEEDBACK_FILE.stat()
+                key = (st.st_mtime_ns, st.st_size)
+            except Exception:
+                key = None
+            if _reflection_cache["key"] != key \
+                    or _reflection_cache["value"] is None:
+                _reflection_cache["value"] = agent.reflect(save=False)
+                _reflection_cache["key"] = key
+            self._send(200, _reflection_cache["value"])
         elif route == "/api/patrol/status":
             _check_stuck()  # a hung run releases itself on status poll
             try:
@@ -294,6 +385,8 @@ class Handler(BaseHTTPRequestHandler):
                     "Content-Disposition",
                     'attachment; filename="shepherd-deadlines.ics"')
                 self.send_header("Content-Length", str(len(body)))
+                for name, value in _SECURITY_HEADERS:
+                    self.send_header(name, value)
                 self.end_headers()
                 if not getattr(self, "_head_only", False):
                     self.wfile.write(body)
@@ -346,6 +439,10 @@ class Handler(BaseHTTPRequestHandler):
             if len(_ask_day) >= ASK_GLOBAL_PER_DAY:
                 return self._send(429, {"error": "ask daily limit",
                                         "retry_in_s": 3600})
+            if not _client_day_ok(_ask_client_day, client, now,
+                                  ASK_CLIENT_PER_DAY):
+                return self._send(429, {"error": "ask client daily limit",
+                                        "retry_in_s": 3600})
             _prune_client_map(_ask_last, now, ASK_COOLDOWN_S)
             _ask_last[client] = now
             _ask_window.append(now)
@@ -376,6 +473,11 @@ class Handler(BaseHTTPRequestHandler):
             _voice_day[:] = [t for t in _voice_day if now - t < 86400]
             if len(_voice_day) >= VOICE_GLOBAL_PER_DAY:
                 self._send(429, {"error": "voice daily limit",
+                                 "retry_in_s": 3600})
+                return False
+            if not _client_day_ok(_voice_client_day, client, now,
+                                  VOICE_CLIENT_PER_DAY):
+                self._send(429, {"error": "voice client daily limit",
                                  "retry_in_s": 3600})
                 return False
             _prune_client_map(_voice_last, now, VOICE_COOLDOWN_S)
@@ -453,6 +555,9 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self):
         global _last_trigger, _running, _running_since, _generation
         route = self.path.split("?")[0]
+        allowed, why = _post_allowed(self.headers, route)
+        if not allowed:
+            return self._send(403, {"error": why})
         if route == "/api/feedback":
             return self._feedback()
         if route == "/api/ask":
@@ -471,8 +576,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"profile": agent.save_profile(entry)})
         if route != "/api/patrol":
             return self._send(404, {"error": "not found"})
-        token = os.environ.get("PATROL_TOKEN", "")
-        if token and self.headers.get("X-Patrol-Token") != token:
+        if os.environ.get("PATROL_TOKEN", "") and not _token_matches(
+                self.headers, "PATROL_TOKEN", "X-Patrol-Token"):
             return self._send(401, {"error": "unauthorized"})
         # Optional owner profile rides along and personalizes scoring.
         # Parsed now, saved only once the trigger is accepted, so a
