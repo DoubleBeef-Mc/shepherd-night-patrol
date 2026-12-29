@@ -134,7 +134,15 @@ DEEPGRAM_TTS_MODEL = os.environ.get("DEEPGRAM_TTS_MODEL",
 STALE_AFTER_S = int(os.environ.get("STALE_AFTER_S", str(30 * 3600)))
 EMBED_DIM = 1024  # must match the index embedding field dimension
 # Which repo the brief issue goes to (owner/repo); override at deploy time
-BRIEF_REPO = os.environ.get("BRIEF_REPO", "DoubleBeef-Mc/cyber-shepherd")
+BRIEF_REPO = os.environ.get("BRIEF_REPO", "DoubleBeef-Mc/shepherd-night-patrol")
+
+
+def valid_brief_issue_url(url):
+    """Only link brief issues in BRIEF_REPO; drop stale wrong-repo URLs."""
+    return isinstance(url, str) and url.startswith(
+        f"https://github.com/{BRIEF_REPO}/issues/")
+
+
 RUN_HOUR_CST = int(os.environ.get("RUN_HOUR_CST", "9"))  # daily patrol hour (Beijing)
 CST = timezone(timedelta(hours=8))
 
@@ -3553,9 +3561,10 @@ def run_once(dry_run=False, no_issue=False, run_token=None,
                 save_pending_issue(title, brief, e)
                 errors.append(f"issue queued for retry: {str(e)[:200]}")
                 log("issue_failed_queued", error=str(e)[:300])
-    if not issue_url:  # manual patrols open no issue; link the latest brief
+    if not valid_brief_issue_url(issue_url):
+        issue_url = None  # manual patrols open no issue; link latest brief
         for row in reversed(history_before):
-            if row.get("issue_url"):
+            if valid_brief_issue_url(row.get("issue_url")):
                 issue_url = row["issue_url"]
                 break
     state["issue_url"] = issue_url

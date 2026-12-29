@@ -1744,3 +1744,12 @@ def test_memory_search_filters_smoke_test(monkeypatch):
         {"title": "Real free credits", "score": 0.8}])
     hits = agent.memory_search("credits", k=2)
     assert [h["title"] for h in hits] == ["Real free credits"]
+
+
+def test_brief_issue_url_repo():
+    assert agent.BRIEF_REPO == "DoubleBeef-Mc/shepherd-night-patrol"
+    assert agent.valid_brief_issue_url(
+        "https://github.com/DoubleBeef-Mc/shepherd-night-patrol/issues/5")
+    assert not agent.valid_brief_issue_url(
+        "https://github.com/DoubleBeef-Mc/cyber-shepherd/issues/5")
+    assert not agent.valid_brief_issue_url(None)

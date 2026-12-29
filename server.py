@@ -207,9 +207,11 @@ def _live_state():
     state["candidates"] = [c for c in state["candidates"]
                            if isinstance(c, dict)
                            and agent.displayable_candidate(c)]
-    if not state.get("issue_url"):
+    if not agent.valid_brief_issue_url(state.get("issue_url")):
+        state["issue_url"] = None
         for row in reversed(state.get("history") or []):
-            if isinstance(row, dict) and row.get("issue_url"):
+            if isinstance(row, dict) and agent.valid_brief_issue_url(
+                    row.get("issue_url")):
                 state["issue_url"] = row["issue_url"]
                 break
     state["voice"] = agent.deepgram_status()

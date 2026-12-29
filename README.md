@@ -369,7 +369,7 @@ dl.new Custom API brains, Pinecone, Box, Deepgram; name prefix
    ```
 4. Real round (model verification + open issue):
    ```
-   BRIEF_REPO=DoubleBeef-Mc/cyber-shepherd python3 agent.py run
+   BRIEF_REPO=DoubleBeef-Mc/shepherd-night-patrol python3 agent.py run
    ```
 5. Resident + dashboard. The fallback brain (dl.new) is the default in
    `agent.py`; set `PINECONE_GATEWAY` explicitly so vector memory uses
@@ -422,7 +422,7 @@ dl.new Custom API brains, Pinecone, Box, Deepgram; name prefix
 | `GITHUB_GATEWAY` | the granted GitHub connector gateway | per `sprite-env connectors find github` |
 | `SYBIL_GATEWAY` | the granted Sybil Custom API gateway | same |
 | `PATROL_MODEL` | `deepseek-ai/DeepSeek-V4.1-Flash-1214` | the brain model |
-| `BRIEF_REPO` | `DoubleBeef-Mc/cyber-shepherd` | repo the brief issue goes to |
+| `BRIEF_REPO` | `DoubleBeef-Mc/shepherd-night-patrol` | repo the brief issue goes to |
 | `RUN_HOUR_CST` | `9` | daily patrol hour (Beijing time) |
 | `PORT` | `8080` | dashboard port |
 | `FETCH_RETRIES` / `LLM_RETRIES` | `2` | extra attempts on transient failures |
