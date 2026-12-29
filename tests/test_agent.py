@@ -1726,3 +1726,21 @@ def test_dashboard_safe_url_and_security_headers():
     names = {n for n, _v in server._SECURITY_HEADERS}
     assert {"Content-Security-Policy", "X-Frame-Options",
             "X-Content-Type-Options"} <= names
+
+
+def test_displayable_candidate_filters_cjk_and_filler():
+    assert agent.displayable_candidate(
+        {"title": "Free credits for developers", "total": 18})
+    assert not agent.displayable_candidate(
+        {"title": "量子位报道免费额度活动开启啦", "total": 18})
+    assert not agent.displayable_candidate(
+        {"title": "Some launch post", "total": 11})
+
+
+def test_memory_search_filters_smoke_test(monkeypatch):
+    monkeypatch.setattr(agent, "_pinecone_configured", lambda: False)
+    monkeypatch.setattr(agent, "_local_memory_search", lambda q, k=5: [
+        {"title": "pinecone-smoke-test", "score": 0.9},
+        {"title": "Real free credits", "score": 0.8}])
+    hits = agent.memory_search("credits", k=2)
+    assert [h["title"] for h in hits] == ["Real free credits"]

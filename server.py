@@ -204,6 +204,14 @@ def _live_state():
         box.pop("url", None)
         box["uploaded"] = False
     state["box"] = box
+    state["candidates"] = [c for c in state["candidates"]
+                           if isinstance(c, dict)
+                           and agent.displayable_candidate(c)]
+    if not state.get("issue_url"):
+        for row in reversed(state.get("history") or []):
+            if isinstance(row, dict) and row.get("issue_url"):
+                state["issue_url"] = row["issue_url"]
+                break
     state["voice"] = agent.deepgram_status()
     state["freshness"] = agent.freshness(state)
     state["profile_protected"] = True  # locked unless token presented

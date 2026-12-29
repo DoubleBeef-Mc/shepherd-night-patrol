@@ -8,11 +8,11 @@
 
 ![Shepherd Night Patrol live dashboard on its Sprite](docs/dashboard-live.svg)
 
-_Live dashboard, patrolled 2026-12-27. Static demo below uses labelled demo data._
+_Live dashboard on its Sprite, patrolling 78 sources._
 
-**Try it:** open the [static demo](https://doublebeef-mc.github.io/shepherd-night-patrol/)
-(labelled demo data, same dashboard) or run `python3 agent.py serve` and
-visit `/?demo=1`. Judges: add `?tour=1` for the 60-second guided tour.
+**Try it:** open the [live dashboard](https://shepherd-night-patrol-cag4y.sprites.app)
+(no sign-up), or run `python3 agent.py serve` and visit `/?demo=1`
+for labelled demo data. Judges: add `?tour=1` for the 60-second guided tour.
 
 A Fly.io Hack-mas entry: a personal intelligence agent living on a Fly Sprite.
 Every day it patrols official vendor announcement sources and curated picks

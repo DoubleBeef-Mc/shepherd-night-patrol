@@ -1305,6 +1305,21 @@ def select_top(candidates, limit=12, per_vendor=2):
     return top
 
 
+def mostly_cjk(text):
+    """True when a title is predominantly CJK — the dashboard is English,
+    so these read as noise there even when the lead itself is real."""
+    t = str(text or "")
+    cjk = sum(1 for ch in t if "\u4e00" <= ch <= "\u9fff")
+    letters = sum(1 for ch in t if ch.isalpha())
+    return cjk >= 4 and letters and cjk / letters > 0.5
+
+
+def displayable_candidate(c):
+    """Dashboard quality bar: English-readable title and at least
+    near-miss score. Filler below this never reaches the public page."""
+    return not mostly_cjk(c.get("title")) and (c.get("total") or 0) >= 14
+
+
 def patrol(seen, adjustments=None, profile=None, pool_timeout=None):
     """Night Owl patrol + Gold Sieve pre-screen. Returns (candidates, source health).
     `adjustments` carries the agent's reflected score corrections (see reflect()).
@@ -1362,7 +1377,7 @@ def patrol(seen, adjustments=None, profile=None, pool_timeout=None):
             if fp in seen:
                 continue
             s = score(item, layer, source=name, adjustments=adjustments, profile=profile)
-            if s is None:
+            if s is None or not displayable_candidate({**item, **s}):
                 continue
             seen.add(fp)
             candidates.append({**item, "source": name, "layer": layer,
@@ -2603,15 +2618,25 @@ def _pinecone_search(query, k=5):
     return out
 
 
+def _is_test_record(hit):
+    blob = " ".join(str(hit.get(f) or "") for f in
+                    ("title", "summary_en", "url", "fp")).lower()
+    return "smoke-test" in blob or "smoke_test" in blob or "pinecone-smoke" in blob
+
+
 def memory_search(query, k=5):
     """Recall over past finds by vector similarity. Pinecone when configured,
-    local TF-IDF otherwise (and as fallback if Pinecone errors)."""
+    local TF-IDF otherwise (and as fallback if Pinecone errors).
+    Smoke-test records from connector bring-up never surface."""
+    hits = None
     if _pinecone_configured():
         try:
-            return _pinecone_search(query, k)
+            hits = _pinecone_search(query, k * 3)
         except Exception as e:
             log("pinecone_search_failed", error=_err_detail(e))
-    return _local_memory_search(query, k)
+    if hits is None:
+        hits = _local_memory_search(query, k * 3)
+    return [h for h in hits if not _is_test_record(h)][:k]
 
 
 def memory_upsert(candidates, date=None):
@@ -3528,6 +3553,11 @@ def run_once(dry_run=False, no_issue=False, run_token=None,
                 save_pending_issue(title, brief, e)
                 errors.append(f"issue queued for retry: {str(e)[:200]}")
                 log("issue_failed_queued", error=str(e)[:300])
+    if not issue_url:  # manual patrols open no issue; link the latest brief
+        for row in reversed(history_before):
+            if row.get("issue_url"):
+                issue_url = row["issue_url"]
+                break
     state["issue_url"] = issue_url
     state["pending_issue"] = load_pending_issue() is not None
     state["duration_s"] = round(time.time() - started, 1)
